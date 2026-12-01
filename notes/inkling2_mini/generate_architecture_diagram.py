@@ -158,13 +158,26 @@ class SVGBuilder:
         baseline: str = "central",
     ) -> None:
         font = FONT_MONO if mono else FONT_SANS
-        self.add(
-            f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="{anchor}" '
-            f'dominant-baseline="{baseline}" font-family="{esc(font)}" '
-            f'font-size="{size:.1f}" font-weight="{weight}" fill="{fill}">'
-            f"{esc(content)}</text>",
-            layer=layer,
-        )
+        lines = str(content).split("\n")
+        if len(lines) == 1:
+            self.add(
+                f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="{anchor}" '
+                f'dominant-baseline="{baseline}" font-family="{esc(font)}" '
+                f'font-size="{size:.1f}" font-weight="{weight}" fill="{fill}">'
+                f"{esc(lines[0])}</text>",
+                layer=layer,
+            )
+            return
+        line_h = size * 1.28
+        start_y = y if baseline == "hanging" else y - (len(lines) - 1) * line_h / 2
+        for i, ln in enumerate(lines):
+            self.add(
+                f'<text x="{x:.1f}" y="{start_y + i * line_h:.1f}" text-anchor="{anchor}" '
+                f'dominant-baseline="{baseline}" font-family="{esc(font)}" '
+                f'font-size="{size:.1f}" font-weight="{weight}" fill="{fill}">'
+                f"{esc(ln)}</text>",
+                layer=layer,
+            )
 
     def text_lines(
         self,
@@ -774,33 +787,34 @@ def draw_left_column(svg: SVGBuilder) -> None:
     lx = 225
 
     svg.arrow([(rx, 832), (rx, 800)], color_key="blk")
-    svg.text(rx + 66, 820, "[T, 2304]", size=13, mono=True, fill=C_INK)
+    svg.text(rx + 86, 820, "mlp_in [T,2304] BF16", size=11.0, mono=True, fill=C_INK)
 
     svg.trap(
         rx,
         774,
-        214,
-        172,
+        228,
+        180,
         46,
-        "Linear (gate · K-Group)",
-        sublabel="2304 → 128 (1024-K FP32)",
+        "Linear (gate.weight · BF16)",
+        sublabel="[128, 2304] · 1024-K → FP32",
         fill=C_TEAL,
         stroke=C_TEAL_DARK,
-        size=13.0,
-        sub_size=10.6,
+        size=12.4,
+        sub_size=10.2,
     )
     svg.arrow([(rx, 751), (rx, 706)], color_key="blk")
-    svg.text(rx + 96, 732, "[T, 128]", size=12.5, mono=True, fill=C_INK)
+    svg.text(rx + 88, 732, "logits [T,128] FP32", size=10.8, mono=True, fill=C_INK)
 
     # Split logits cleanly at y=716 (strictly above bottom-left info box y=728)
     svg.box(rx, 684, 170, 38, "LogSigmoid", fill=C_TEAL, stroke=C_TEAL_DARK, size=13.8)
     svg.arrow([(rx, 665), (rx, 522)], color_key="blk")
-    svg.text(rx + 56, 600, "log_probs", size=11.5, mono=True, fill=C_MUTED)
+    svg.text(rx + 74, 598, "log_probs\n[T,128] FP32", size=10.5, mono=True, fill=C_MUTED)
 
     # Branch left from logits to Sigmoid (y=716 clears info box top at y=728!)
     svg.arrow([(rx, 716), (lx, 716), (lx, 676)], color_key="blk")
     svg.box(lx, 654, 148, 36, "Sigmoid", fill=C_TEAL, stroke=C_TEAL_DARK, size=13.8)
     svg.arrow([(lx, 636), (lx, 592)], color_key="blk")
+    svg.text(lx + 54, 614, "[T,128] FP32", size=10.2, mono=True, fill=C_MUTED)
 
     # gate.bias box
     svg.box(
@@ -822,22 +836,24 @@ def draw_left_column(svg: SVGBuilder) -> None:
 
     svg.circle_op(lx, 576, 14, "plus", fill=C_TEAL, stroke=C_TEAL_DARK)
     svg.arrow([(lx, 562), (lx, 522)], color_key="blk")
+    svg.text(lx + 56, 542, "sel [T,128] FP32", size=10.0, mono=True, fill=C_MUTED)
 
     svg.box(lx, 500, 152, 40, "TopK (k = 8)", sublabel="tie → low ID", fill=C_TEAL, stroke=C_TEAL_DARK, size=13.5, sub_size=10.5)
     svg.arrow([(lx, 480), (lx, 366)], color_key="blk")
-    svg.text(lx - 48, 412, "indices", size=13, weight="700", fill=C_INK)
-    svg.text(lx + 46, 412, "[T, 8]", size=12.5, mono=True, fill=C_INK)
+    svg.text(lx - 58, 412, "topk_ids", size=12.2, mono=True, weight="700", fill=C_INK)
+    svg.text(lx + 58, 412, "[T,8] INT32", size=11.0, mono=True, fill=C_INK)
     svg.arrow([(lx + 76, 500), (rx - 74, 500)], color_key="blk")
 
     svg.box(rx, 500, 144, 38, "Gather", fill=C_TEAL, stroke=C_TEAL_DARK, size=14)
     svg.arrow([(rx, 481), (rx, 456)], color_key="blk")
+    svg.text(rx + 60, 468, "[T,8] FP32", size=10.4, mono=True, fill=C_MUTED)
 
     svg.box(rx, 438, 160, 34, "Softmax (_sum8)", fill=C_TEAL, stroke=C_TEAL_DARK, size=13.0)
     svg.arrow([(rx, 421), (rx, 400)], color_key="blk")
 
     svg.box(rx, 382, 160, 32, "× 8.0 (route_scale)", fill=C_TEAL_DARK, stroke="#115E59", size=12.6)
     svg.arrow([(rx, 366), (rx, 344)], color_key="blk")
-    svg.text(rx + 84, 355, "weights γ [T, 8]", size=11.8, mono=True, fill=C_INK)
+    svg.text(rx + 84, 355, "gammas [T,8] FP32", size=10.8, mono=True, fill=C_INK)
 
     # Bottom-left info box (y=728..834, safely below y=716 branch arrow!)
     svg.rect(68, 728, 224, 106, fill=C_TEAL_LIGHT, stroke=C_TEAL, stroke_width=1.2, rx=8)
@@ -865,17 +881,17 @@ def draw_left_column(svg: SVGBuilder) -> None:
     gx = 1098
 
     svg.arrow([(944, 830), (944, 796)], color_key="blk", head_end=False)
-    svg.text(1042, 818, "[M_tile, 2304] (Quant)", size=12.2, mono=True, fill=C_INK)
+    svg.text(1092, 818, "act [M_tile,2304] NVFP4/MXFP8", size=11.0, mono=True, fill=C_INK)
     svg.arrow([(944, 796), (ux, 796), (ux, 772)], color_key="blk")
     svg.arrow([(944, 796), (gx, 796), (gx, 772)], color_key="blk")
 
-    svg.trap(ux, 746, 222, 182, 46, "w13 (up half)", sublabel="2304 → 1152 (交错排布)", fill=C_GREEN, stroke=C_GREEN_DARK, size=13.2, sub_size=10.8)
-    svg.trap(gx, 746, 222, 182, 46, "w13 (gate half)", sublabel="2304 → 1152 (交错排布)", fill=C_GREEN, stroke=C_GREEN_DARK, size=13.2, sub_size=10.8)
+    svg.trap(ux, 746, 228, 184, 46, "w13_weight (up half)", sublabel="[E,2304,2304] NVFP4/MXFP8", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.6, sub_size=10.0)
+    svg.trap(gx, 746, 228, 184, 46, "w13_weight (gate half)", sublabel="interleaved (g,u) → BF16", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.6, sub_size=10.0)
 
     svg.arrow([(ux, 723), (ux, 694)], color_key="blk")
     svg.arrow([(gx, 723), (gx, 694)], color_key="blk")
-    svg.text(ux - 96, 708, "[M, 1152]", size=11.8, mono=True, fill=C_INK)
-    svg.text(gx + 96, 708, "[M, 1152]", size=11.8, mono=True, fill=C_INK)
+    svg.text(ux - 88, 708, "up [M,1152]\nBF16→FP32", size=9.8, mono=True, fill=C_INK)
+    svg.text(gx + 92, 708, "gate [M,1152]\nBF16→FP32", size=9.8, mono=True, fill=C_INK)
 
     svg.box(ux, 672, 206, 38, "25 · tanh(u / 25)", fill="#A3D95B", text_color="#1A2E05", stroke=C_GREEN_DARK, size=12.8)
     svg.box(gx, 672, 206, 38, "4 · tanh(g / 4) ⊙ σ(g)", fill="#A3D95B", text_color="#1A2E05", stroke=C_GREEN_DARK, size=12.5)
@@ -888,23 +904,25 @@ def draw_left_column(svg: SVGBuilder) -> None:
 
     # Multiply routing weight gamma BEFORE down_proj + online quantize
     svg.box(
-        ux,
+        ux + 14,
         526,
-        244,
+        228,
         56,
         "× γ (Routing) + Online Quant",
-        sublabel="bf16(act·γ) → NVFP4 / MXFP8 (融合)",
+        sublabel="bf16(act·γ) → NVFP4(U8) / MXFP8(FP8)",
         fill=C_GREEN_DARK,
         stroke="#365314",
-        size=12.5,
-        sub_size=10.2,
+        size=11.8,
+        sub_size=9.5,
     )
+    svg.arrow([(642, 526), (ux + 14 - 116, 526)], color_key="teal")
+    svg.text(642, 502, "γ [M]\nFP32", size=9.6, mono=True, weight="700", fill=C_TEAL_DARK, anchor="start")
     svg.arrow([(ux, 498), (ux, 468)], color_key="blk")
-    svg.text(ux + 82, 483, "[M_tile, 1152]", size=11.8, mono=True, fill=C_INK)
+    svg.text(ux + 88, 483, "activated [M,1152]\nNVFP4 / MXFP8", size=9.8, mono=True, fill=C_INK)
 
-    svg.trap(ux, 440, 182, 224, 48, "Linear (w2 · down_proj)", sublabel="1152 → 2304 (BF16 out)", fill=C_GREEN, stroke=C_GREEN_DARK, size=13.2, sub_size=10.8)
+    svg.trap(ux, 440, 186, 228, 48, "Linear (w2_weight)", sublabel="[E,2304,1152] NVFP4/MXFP8", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.8, sub_size=10.2)
     svg.arrow([(ux, 416), (ux, 352)], color_key="blk")
-    svg.text(ux + 72, 378, "[M_tile, 2304]", size=12.5, mono=True, fill=C_INK)
+    svg.text(ux + 84, 378, "down [M_tile,2304]\nBF16", size=10.8, mono=True, fill=C_INK)
 
     # Specs box on right
     svg.rect(968, 354, 322, 212, fill=C_GREEN_LIGHT, stroke=C_GREEN, stroke_width=1.4, rx=10)
@@ -934,7 +952,7 @@ def draw_left_column(svg: SVGBuilder) -> None:
 
     # Input bus
     svg.arrow([(520, 1210), (520, 1170)], color_key="blk")
-    svg.text(592, 1196, "[T, 2304]", size=13, mono=True, fill=C_INK)
+    svg.text(628, 1196, "mlp_in[0] [T,2304] BF16", size=11.6, mono=True, fill=C_INK)
 
     svg.box(520, 1146, 280, 44, "Router (Gate) + Route & Quant", sublabel="top-8 active / token · Tile-Pad Layout", fill=C_TEAL, stroke=C_TEAL_DARK, size=13.5, sub_size=10.8)
 
@@ -949,6 +967,7 @@ def draw_left_column(svg: SVGBuilder) -> None:
 
     # Distributor bar below experts
     svg.arrow([(520, 1124), (520, 1106)], color_key="blk", dash="5,4", head_end=False, width=1.6)
+    svg.text(684, 1114, "act [M_tile,2304] NVFP4/MXFP8", size=10.4, mono=True, fill=C_MUTED)
     svg.arrow([(176, 1106), (796, 1106)], color_key="blk", dash="5,4", head_end=False, width=1.6)
     for tx in (176, 346, 516, 796):
         svg.arrow([(tx, 1106), (tx, 1070)], color_key="blk", dash="5,4", width=1.6)
@@ -956,8 +975,9 @@ def draw_left_column(svg: SVGBuilder) -> None:
     # Combine & AllReduce (exit arrow at x=560 clears panel title completely!)
     svg.box(560, 944, 420, 36, "FP32 Top-8 Combine (BF16 round) + TP AllReduce", fill=C_BLUE, stroke=C_BLUE_DARK, size=12.6)
     svg.arrow([(560, 986), (560, 964)], color_key="blk", dash="5,4", width=1.8)
+    svg.text(672, 974, "down [M_tile,2304] BF16", size=10.4, mono=True, fill=C_MUTED)
     svg.arrow([(560, 926), (560, 892)], color_key="blk")
-    svg.text(632, 906, "[T, 2304]", size=13, mono=True, fill=C_INK)
+    svg.text(676, 906, "moe_out [T,2304] BF16", size=11.6, mono=True, fill=C_INK)
 
     # Right summary card
     svg.rect(984, 922, 304, 272, fill=C_BLUE_LIGHT, stroke=C_BLUE, stroke_width=1.4, rx=10)
@@ -1011,10 +1031,10 @@ def draw_left_column(svg: SVGBuilder) -> None:
 
     # Bus down from blocks to RMS-norm & scoring (clean non-overlapping label!)
     svg.arrow([(370, 1402), (370, 1442)], color_key="indigo")
-    svg.text(384, 1420, "x_n ∈ [stack[:K], partial (+attn_out)] (FP32)", size=11.0, mono=True, fill=C_INK, anchor="start")
+    svg.text(382, 1420, "stack[:K] [K,T,2304] BF16 + partial [T,2304]", size=10.2, mono=True, fill=C_INK, anchor="start")
 
     # Query input on left
-    svg.box(164, 1476, 158, 56, "Pseudo-Query q", sublabel="FP32 · 预乘 D⁻⁰·⁵", fill="#E0E7FF", text_color="#1E1B4B", stroke=C_INDIGO_DARK, size=12.2, sub_size=10.5)
+    svg.box(164, 1476, 158, 56, "attn/mlp_queries", sublabel="[Q, 2304] FP32 · ×D⁻⁰·⁵", fill="#E0E7FF", text_color="#1E1B4B", stroke=C_INDIGO_DARK, size=11.6, sub_size=10.0)
     svg.arrow([(243, 1476), (274, 1476)], color_key="indigo")
 
     # Scorer + Mix box
@@ -1024,19 +1044,19 @@ def draw_left_column(svg: SVGBuilder) -> None:
         412,
         64,
         "Normalized-Value Block Softmax Mix (FP32)",
-        sublabel="s_n = ⟨q, x_n⟩·rstd_n  |  mix = ∑ softmax(s)_n · (x_n·rstd_n)",
+        sublabel="s_n = ⟨q, x_n⟩·rstd_n  |  mix [Q,T,2304] FP32 = ∑ p_n·(x_n·rstd_n)",
         fill=C_INDIGO_DARK,
         stroke="#312E81",
-        size=12.6,
-        sub_size=10.3,
+        size=12.4,
+        sub_size=10.0,
     )
 
     # Clean T-fork into two exit paths (zero dangling arrow stub!)
     svg.arrow([(482, 1508), (482, 1524)], color_key="indigo", head_end=False)
     svg.arrow([(482, 1524), (276, 1524), (276, 1540)], color_key="blue")
     svg.arrow([(482, 1524), (582, 1524), (582, 1540)], color_key="rose")
-    svg.box(276, 1564, 356, 44, "Pass 0: 融合 RMSNorm → BF16 [Q, T, 2304]", sublabel="Local/MLP: Q=1 · Full Attn: Q=3 (x_q, x_k, x_v)", fill=C_BLUE, stroke=C_BLUE_DARK, size=11.8, sub_size=10.0)
-    svg.box(582, 1564, 212, 44, "Pass 1/2: 保留 FP32", sublabel="送入 Loop Controller 融合", fill=C_ROSE, stroke=C_ROSE_DARK, size=11.8, sub_size=10.0)
+    svg.box(276, 1564, 356, 44, "Pass 0: 融合 RMSNorm → inputs [Q,T,2304] BF16", sublabel="Local/MLP: Q=1 · Full Attn: Q=3 (x_q, x_k, x_v)", fill=C_BLUE, stroke=C_BLUE_DARK, size=11.4, sub_size=9.8)
+    svg.box(582, 1564, 212, 44, "Pass 1/2: dest [Q,T,2304]", sublabel="FP32 → Loop Controller", fill=C_ROSE, stroke=C_ROSE_DARK, size=11.4, sub_size=9.8)
 
     svg.rect(88, 1600, 602, 66, fill="#EEF2FF", stroke="#C7D2FE", stroke_width=1.2, rx=8)
     svg.text_lines(
@@ -1161,12 +1181,15 @@ def draw_left_column(svg: SVGBuilder) -> None:
     svg.box(942, 1930, 384, 44, "pair_rms_norm(dest, message)", sublabel="各自无权重 RMSNorm 拼接 → [S, T, 4608] (BF16)", fill=C_ROSE, stroke=C_ROSE_DARK, size=12.6, sub_size=10.4)
 
     svg.arrow([(942, 1952), (942, 1978)], color_key="rose")
-    svg.trap(942, 2004, 344, 246, 48, "BMM (controller_down · BF16)", sublabel="4608 → gate_rank = 64", fill=C_ROSE_DARK, stroke="#881337", size=12.8, sub_size=10.6)
+    svg.text(1042, 1964, "pair [S,T,4608] BF16", size=10.4, mono=True, fill=C_MUTED)
+    svg.trap(942, 2004, 354, 256, 48, "BMM (controller_down · BF16)", sublabel="[S, 64, 4608] → hidden [S,T,64] BF16", fill=C_ROSE_DARK, stroke="#881337", size=12.4, sub_size=10.0)
 
     svg.arrow([(942, 2028), (942, 2054)], color_key="rose")
-    svg.trap(942, 2080, 246, 366, 48, "BMM (controller_gain_forget)", sublabel="64 → 2 × 2304 = 4608 (FP32 out)", fill=C_ROSE_DARK, stroke="#881337", size=12.8, sub_size=10.6)
+    svg.text(1036, 2040, "hidden [S,T,64] BF16", size=10.4, mono=True, fill=C_MUTED)
+    svg.trap(942, 2080, 256, 376, 48, "BMM (controller_gain_forget · BF16)", sublabel="[S, 4608, 64] → gain_forget [S,T,4608] FP32", fill=C_ROSE_DARK, stroke="#881337", size=12.0, sub_size=9.8)
 
     svg.arrow([(942, 2104), (942, 2132)], color_key="rose")
+    svg.text(1062, 2117, "gain_forget [S,T,4608] FP32", size=10.2, mono=True, fill=C_MUTED)
 
     # Residual shortcuts of dest & message into blend_rms_norm
     svg.arrow([(gx_c - 120, 1852), (664, 1852), (664, 2168), (694, 2168)], color_key="indigo", dash="6,4")
@@ -1207,14 +1230,15 @@ def draw_left_column(svg: SVGBuilder) -> None:
     svg.panel(50, 2342, 1260, 580, "Vision Encoder + 2×2 Merge Adapter (0.32B · 原生多模态)", color=C_SKY_DARK, subtitle="23L PE-Lang ViT + 2×2 Merge → 2304 · Encoder CUDA Graph")
 
     vx1 = 212
-    svg.box(vx1, 2852, 240, 48, "Image Input (RGB/RGBA)", sublabel="透明通道 8×8 棋盘格(204/153)合成", fill=C_SKY_LIGHT, text_color=C_SKY_DARK, stroke=C_SKY, size=12.8, sub_size=10.3)
+    svg.box(vx1, 2852, 246, 48, "Image Input [H,W,3] UINT8", sublabel="透明通道 8×8 棋盘格(204/153)合成", fill=C_SKY_LIGHT, text_color=C_SKY_DARK, stroke=C_SKY, size=12.2, sub_size=10.0)
     svg.arrow([(vx1, 2828), (vx1, 2796)], color_key="sky")
-    svg.box(vx1, 2766, 240, 52, "Pad 40px + gather_patches", sublabel="20×20×3=1200 · CLIP(bf16)→[-1,1]", fill=C_SKY, stroke=C_SKY_DARK, size=12.6, sub_size=10.3)
+    svg.text(vx1 + 78, 2812, "vision_pixels\n[h·w,40,40,3] BF16", size=9.2, mono=True, fill=C_SKY_DARK)
+    svg.box(vx1, 2766, 246, 52, "Pad 40px + gather_patches", sublabel="patches [4·h·w, 1200] BF16 · [-1,1]", fill=C_SKY, stroke=C_SKY_DARK, size=12.2, sub_size=10.0)
     svg.arrow([(vx1, 2740), (vx1, 2704)], color_key="sky")
-    svg.trap(vx1, 2672, 198, 244, 56, "PatchEmbed + 2D Pos + CLS", sublabel="1200→1024 + 双线性Pos(32²) + ln_pre", fill=C_SKY_DARK, stroke="#0C4A6E", size=12.5, sub_size=10.1)
+    svg.trap(vx1, 2672, 200, 248, 56, "patch_embedding + Pos + CLS", sublabel="[1024,1200] BF16 + 双线性Pos + ln_pre", fill=C_SKY_DARK, stroke="#0C4A6E", size=12.0, sub_size=9.8)
 
     svg.arrow([(vx1, 2644), (vx1, 2588), (376, 2588), (376, 2864), (618, 2864), (618, 2849)], color_key="sky")
-    svg.text(286, 2572, "[1 + 4·h·w, 1024]", size=11.8, mono=True, fill=C_INK)
+    svg.text(294, 2566, "hidden, normed\n[1+4·h·w, 1024] BF16", size=10.2, mono=True, fill=C_INK)
 
     # Vision specs card
     svg.rect(74, 2400, 286, 146, fill=C_SKY_LIGHT, stroke=C_SKY, stroke_width=1.2, rx=8)
@@ -1260,15 +1284,17 @@ def draw_left_column(svg: SVGBuilder) -> None:
 
     # Right: Drop CLS + 2x2 Merge + Adapter MLP
     ax = 1098
-    svg.box(ax, 2844, 344, 48, "Drop CLS + 2×2 Spatial Merge", sublabel="pool_rows 重排 → [h·w, 4×1024 = 4096]", fill="#E0F2FE", text_color=C_SKY_DARK, stroke=C_SKY_DARK, size=12.8, sub_size=10.5)
+    svg.box(ax, 2844, 344, 48, "Drop CLS + 2×2 Merge (pool_rows)", sublabel="pooled [h·w, 4096] BF16", fill="#E0F2FE", text_color=C_SKY_DARK, stroke=C_SKY_DARK, size=12.4, sub_size=10.4)
     svg.arrow([(ax, 2820), (ax, 2776)], color_key="sky")
+    svg.text(ax + 94, 2798, "pooled [h·w,4096] BF16", size=9.8, mono=True, fill=C_MUTED)
 
-    svg.trap(ax, 2746, 310, 310, 50, "proj_in (Linear, no bias)", sublabel="4096 → 4096 (BF16)", fill=C_SKY_DARK, stroke="#0C4A6E", size=13.0, sub_size=10.8)
+    svg.trap(ax, 2746, 310, 310, 50, "proj_in (Linear · BF16, no bias)", sublabel="[4096, 4096] → [h·w, 4096] BF16", fill=C_SKY_DARK, stroke="#0C4A6E", size=12.2, sub_size=10.2)
     svg.arrow([(ax, 2721), (ax, 2684)], color_key="sky")
     svg.box(ax, 2662, 180, 38, "GELU", fill=C_SKY, stroke=C_SKY_DARK, size=13.5)
     svg.arrow([(ax, 2643), (ax, 2604)], color_key="sky")
-    svg.trap(ax, 2576, 310, 246, 50, "proj_out (Linear, no bias)", sublabel="4096 → 2304 (text_hidden_size)", fill=C_SKY_DARK, stroke="#0C4A6E", size=13.0, sub_size=10.8)
+    svg.trap(ax, 2576, 310, 246, 50, "proj_out (Linear · BF16, no bias)", sublabel="[2304, 4096] → embeds [h·w, 2304] BF16", fill=C_SKY_DARK, stroke="#0C4A6E", size=12.0, sub_size=10.0)
     svg.arrow([(ax, 2551), (ax, 2498)], color_key="sky")
+    svg.text(ax + 94, 2524, "embeds [h·w,2304] BF16", size=9.8, mono=True, fill=C_SKY_DARK)
 
     svg.box(
         ax,
@@ -1311,12 +1337,15 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
 
     svg.box(cx, 474, 344, 42, "Softcap(30.0) → Logits [T, 200058]", fill="#F1F5F9", text_color=C_INK, stroke="#64748B", size=13.2, rx=10)
     svg.arrow([(cx, 526), (cx, 497)], color_key="blk")
+    svg.text(cx + 102, 511, "[T, 201024] FP32", size=10.6, mono=True, fill=C_MUTED)
 
     svg.box(cx, 552, 344, 48, "ParallelLMHead (unembed.weight)", sublabel="2304 → 201,024 (BF16 W → FP32 out · untied)", fill=C_BLUE, stroke=C_BLUE_DARK, size=13.8, sub_size=10.8)
     svg.arrow([(cx, 608), (cx, 578)], color_key="blk")
+    svg.text(cx + 96, 593, "[T, 2304] BF16", size=10.6, mono=True, fill=C_MUTED)
 
     svg.box(cx, 632, 316, 44, "Final RMSNorm (self.norm)", sublabel="eps = 1e-6 · [T] DSpark Tap @ V48", fill=C_BLUE, stroke=C_BLUE_DARK, size=13.5, sub_size=10.8)
     svg.arrow([(cx, 686), (cx, 656)], color_key="blk")
+    svg.text(cx + 96, 671, "[T, 2304] FP32", size=10.6, mono=True, fill=C_MUTED)
 
     svg.box(
         cx,
@@ -1331,6 +1360,7 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
         sub_size=10.8,
     )
     svg.arrow([(cx, 774), (cx, 738)], color_key="indigo")
+    svg.text(cx + 114, 756, "stack[0..4] [5,T,2304]", size=10.5, mono=True, fill=C_INDIGO_DARK)
 
     # =========================================================================
     # Coda Block: 6x (L18..L23, Pass 0, continues from Pass 2)  y=774..1216
@@ -1341,6 +1371,7 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
 
     svg.box(cx, 844, 336, 36, "mlp_sconv (W=4) + Residual → stack", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.4)
     svg.arrow([(cx, 892), (cx, 864)], color_key="blk")
+    svg.text(cx + 12, 878, "moe_out [T,2304] BF16", size=9.6, mono=True, fill=C_MUTED, anchor="start")
     svg.box(
         cx,
         926,
@@ -1357,8 +1388,10 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
         sub_size=11.0,
     )
     svg.arrow([(cx, 984), (cx, 959)], color_key="blk")
+    svg.text(cx + 12, 972, "mlp_in [T,2304] BF16", size=9.6, mono=True, fill=C_MUTED, anchor="start")
     svg.box(cx, 1006, 356, 38, "attn_sconv (W=4) + AttnRes → mlp_norm", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.2)
     svg.arrow([(cx, 1054), (cx, 1027)], color_key="blk")
+    svg.text(cx + 12, 1041, "attn_partial [T,2304] BF16", size=9.6, mono=True, fill=C_MUTED, anchor="start")
     svg.box(
         cx,
         1088,
@@ -1375,12 +1408,14 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
         sub_size=11.0,
     )
     svg.arrow([(cx, 1146), (cx, 1121)], color_key="blk")
+    svg.text(cx + 12, 1134, "inputs [1|3,T,2304] BF16", size=9.6, mono=True, fill=C_MUTED, anchor="start")
     svg.box(cx, 1168, 326, 38, "Block AttnRes Mix → attn_norm", fill=C_BLUE, stroke=C_BLUE_DARK, size=12.6)
 
     # =========================================================================
     # Looped Core Block: 12L x 3 Passes = 36 Visits (L6..L17)  y=1246..2112
     # =========================================================================
     svg.arrow([(cx, 1246), (cx, 1189)], color_key="rose", width=2.2)
+    svg.text(cx + 12, 1228, "stack[0..3] [4,T,2304] BF16", size=9.6, mono=True, fill=C_ROSE_DARK, anchor="start")
     svg.rect(1445, 1246, 590, 866, fill="#FFF9FB", stroke=C_ROSE_DARK, stroke_width=2.4, rx=14, dash="10,6", layer="panels")
     svg.text(1465, 1272, "Looped Core · 12L × 3 Passes = 36 Visits", size=16.5, weight="800", fill=C_ROSE_DARK, anchor="start")
     svg.text(2015, 1272, "L6–L17 (2 Blocks)", size=13.0, weight="700", fill=C_ROSE_DARK, anchor="end")
@@ -1426,6 +1461,7 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
 
     svg.box(lx_c, 1502, 344, 36, "mlp_sconv (pass_p) + Residual → stack", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.2)
     svg.arrow([(lx_c, 1546), (lx_c, 1522)], color_key="blk")
+    svg.text(lx_c + 12, 1534, "moe_out [T,2304] BF16", size=9.4, mono=True, fill=C_MUTED, anchor="start")
 
     svg.box(
         lx_c,
@@ -1443,6 +1479,7 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
         sub_size=10.5,
     )
     svg.arrow([(lx_c, 1638), (lx_c, 1613)], color_key="blk")
+    svg.text(lx_c + 12, 1626, "mlp_in [T,2304] BF16", size=9.4, mono=True, fill=C_MUTED, anchor="start")
 
     svg.box(
         lx_c,
@@ -1457,6 +1494,7 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
         sub_size=10.4,
     )
     svg.arrow([(lx_c, 1718), (lx_c, 1692)], color_key="blk")
+    svg.text(lx_c + 12, 1705, "attn_partial [T,2304] BF16", size=9.4, mono=True, fill=C_MUTED, anchor="start")
 
     svg.rect(lx_c - 204, 1720, 408, 108, fill=C_ORANGE_LIGHT, stroke=C_ORANGE_DARK, stroke_width=2.0, rx=10, dash="7,4")
     svg.text(lx_c, 1746, "Rel-Bias GQA Attention (Pass 0 / 1 / 2)", size=14.6, weight="700", fill=C_ORANGE_DARK)
@@ -1464,6 +1502,7 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
     svg.text(lx_c, 1802, "每 pass 独立 KV Cache & ConvState · P1/2 Local 也拆 Q/K/V", size=10.8, weight="700", fill="#9A3412")
 
     svg.arrow([(lx_c, 1854), (lx_c, 1830)], color_key="blk")
+    svg.text(lx_c + 12, 1842, "attn_inputs [3,T,2304] BF16", size=9.4, mono=True, fill=C_MUTED, anchor="start")
 
     svg.box(
         lx_c,
@@ -1478,6 +1517,7 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
         sub_size=10.2,
     )
     svg.arrow([(lx_c, 1938), (lx_c, 1912)], color_key="indigo")
+    svg.text(lx_c + 12, 1925, "dest [1|3,T,2304] FP32", size=9.4, mono=True, fill=C_INDIGO_DARK, anchor="start")
 
     svg.box(lx_c, 1962, 344, 38, "Block AttnRes Mix (FP32 dest)", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.4)
 
@@ -1538,10 +1578,13 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
 
     svg.box(cx, 2292, 336, 36, "mlp_sconv (W=4) + Residual → stack[1]", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.4)
     svg.arrow([(cx, 2338), (cx, 2312)], color_key="blk")
+    svg.text(cx + 12, 2325, "moe_out [T,2304] BF16", size=9.6, mono=True, fill=C_MUTED, anchor="start")
     svg.box(cx, 2366, 336, 52, "MoE (128 Routed · Top-8 · NVFP4)", sublabel="Softcap SwiGLU (4/25) · γ Pre-W2", fill="#FFFFFF", text_color=C_BLUE_DARK, stroke=C_BLUE_DARK, stroke_width=1.8, dash="6,4", size=13.8, sub_size=10.8)
     svg.arrow([(cx, 2418), (cx, 2394)], color_key="blk")
+    svg.text(cx + 12, 2406, "mlp_in [T,2304] BF16", size=9.6, mono=True, fill=C_MUTED, anchor="start")
     svg.box(cx, 2440, 356, 36, "attn_sconv (W=4) + AttnRes → mlp_norm", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.2)
     svg.arrow([(cx, 2486), (cx, 2460)], color_key="blk")
+    svg.text(cx + 12, 2473, "attn_partial [T,2304] BF16", size=9.6, mono=True, fill=C_MUTED, anchor="start")
     svg.box(
         cx,
         2516,
@@ -1558,12 +1601,14 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
         sub_size=10.6,
     )
     svg.arrow([(cx, 2568), (cx, 2545)], color_key="blk")
+    svg.text(cx + 12, 2557, "inputs [1|3,T,2304] BF16", size=9.6, mono=True, fill=C_MUTED, anchor="start")
     svg.box(cx, 2590, 344, 38, "L0: attn_norm(stack[0]) / L1–5: AttnRes → norm", fill=C_BLUE, stroke=C_BLUE_DARK, size=12.0)
 
     # =========================================================================
     # Bottom Inputs (y=2656..2922)
     # =========================================================================
     svg.arrow([(cx, 2668), (cx, 2611)], color_key="indigo")
+    svg.text(cx + 12, 2650, "stack[0] [T,2304] BF16", size=9.6, mono=True, fill=C_INDIGO_DARK, anchor="start")
     svg.box(cx, 2690, 344, 42, "embed_norm (RMSNorm) → stack[0]", sublabel="Block 0 初始残差块 [T, 2304] (BF16)", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=13.0, sub_size=10.6)
     svg.arrow([(cx, 2738), (cx, 2713)], color_key="blk")
 
@@ -1571,12 +1616,14 @@ def draw_center_backbone(svg: SVGBuilder) -> None:
     svg.arrow([(cx, 2818), (cx, 2790)], color_key="blk")
 
     svg.box(cx, 2844, 290, 44, "Inkling2 Renderer & Tokenizer", fill=C_BLUE, stroke=C_BLUE_DARK, size=13.8)
+    svg.text(cx + 98, 2804, "input_ids [T] INT64", size=10.2, mono=True, fill=C_MUTED)
+    svg.text(cx + 108, 2726, "embeds [T,2304] BF16", size=10.2, mono=True, fill=C_MUTED)
     svg.arrow([(cx, 2892), (cx, 2868)], color_key="blk")
     svg.text(cx, 2908, "Text + Image Input (max_length = 1M · Vocab 200,058)", size=13.8, weight="700", fill=C_INK)
 
     # Vision -> Embedding connector cleanly routed in center gutter
     svg.arrow([(1279, 2456), (1356, 2456), (1356, 2764), (1566, 2764)], color_key="sky", width=2.2)
-    svg.text(1460, 2748, "Image Spans [N_img, 2304]", size=11.3, weight="700", fill=C_SKY_DARK)
+    svg.text(1460, 2744, "embeds [N_img,2304]\nBF16", size=10.4, mono=True, weight="700", fill=C_SKY_DARK)
 
     # =========================================================================
     # Clean Dashed Zoom-out Connectors (Center Spine -> Left & Right Panels)
@@ -1616,14 +1663,16 @@ def draw_right_column(svg: SVGBuilder) -> None:
     svg.text(2212, 374, "① 目标特征混合 (DFlare) & 上下文 KV", size=13.2, weight="700", fill=C_VIOLET_DARK, anchor="start")
 
     tx = 2380
-    svg.box(tx, 766, 326, 56, "4-Tap Target Features [T, 4×2304]", sublabel="V5(L5·P0), V23(L11·P1), V41(L17·P2), V48(Final)", fill="#EDE9FE", text_color=C_VIOLET_DARK, stroke=C_VIOLET_DARK, size=12.4, sub_size=10.0)
+    svg.box(tx, 766, 326, 56, "hidden_states [T, 4×2304] BF16", sublabel="V5(L5·P0), V23(L11·P1), V41(L17·P2), V48(Final)", fill="#EDE9FE", text_color=C_VIOLET_DARK, stroke=C_VIOLET_DARK, size=12.0, sub_size=9.8)
     svg.arrow([(tx, 738), (tx, 704)], color_key="violet")
 
-    svg.box(tx, 672, 326, 56, "mix_rmsnorm (fuse_alpha[0..2, −1])", sublabel="per-layer softmax(fuse_weight) 加权 + dflare_norm", fill=C_VIOLET, stroke=C_VIOLET_DARK, size=12.4, sub_size=10.2)
+    svg.box(tx, 672, 326, 56, "mix_rmsnorm (fuse_alpha [4,4] FP32)", sublabel="softmax(fuse_weight) + dflare_norm → ctx [T,2304] BF16", fill=C_VIOLET, stroke=C_VIOLET_DARK, size=11.8, sub_size=9.8)
     svg.arrow([(tx, 644), (tx, 610)], color_key="violet")
+    svg.text(tx + 88, 626, "ctx [T,2304] BF16", size=10.0, mono=True, fill=C_MUTED)
 
-    svg.trap(tx, 582, 286, 224, 48, "kv_proj_ctx + k_norm_ctx", sublabel="2304 → 2×1024 + NeoX RoPE (θ=1M)", fill=C_VIOLET, stroke=C_VIOLET_DARK, size=12.6, sub_size=10.5)
+    svg.trap(tx, 582, 294, 232, 48, "kv_proj_ctx + k_norm_ctx (BF16)", sublabel="[2048,2304] + NeoX RoPE (FP32 table)", fill=C_VIOLET, stroke=C_VIOLET_DARK, size=12.0, sub_size=10.0)
     svg.arrow([(tx, 558), (tx, 526)], color_key="violet")
+    svg.text(tx + 96, 541, "k,v [T,8,128] BF16", size=10.0, mono=True, fill=C_MUTED)
 
     svg.rect(tx - 162, 424, 324, 96, fill="#FFFFFF", stroke=C_VIOLET_DARK, stroke_width=1.6, rx=10)
     svg.text(tx, 446, "Store Context KV → mtp.0 / 1 / 2", size=13.0, weight="700", fill=C_VIOLET_DARK)
@@ -1679,22 +1728,22 @@ def draw_right_column(svg: SVGBuilder) -> None:
     svg.rect(3066, 446, 458, 418, fill="#ECFDF5", stroke="#059669", stroke_width=1.8, rx=10)
     svg.text(3082, 466, "② Recurrent Markov Head (rnn_hidden · rank = 256)", size=13.0, weight="700", fill="#065F46", anchor="start")
 
-    svg.box(3295, 514, 420, 46, "预计算静态 RNN 上下文 (全 7 步一次 GEMM · FP32)", sublabel="ctx[0..6] = rnn_bias + [h_draft, f_rnn] · W_ctxᵀ  →  [7, B, 768]", fill="#D1FAE5", text_color="#065F46", stroke="#059669", size=11.8, sub_size=10.0)
+    svg.box(3295, 514, 420, 46, "预计算静态 RNN 上下文 (rnn_proj · BF16→FP32)", sublabel="context [7, B, 768] FP32 = rnn_bias + [h_draft, f_rnn]·W_ctxᵀ", fill="#D1FAE5", text_color="#065F46", stroke="#059669", size=11.6, sub_size=9.8)
     svg.arrow([(3295, 537), (3295, 566)], color_key="emerald")
 
     # Step loop box (y=568..848)
     svg.rect(3084, 568, 422, 280, fill="#FFFFFF", stroke="#047857", stroke_width=1.5, rx=9, dash="6,4")
-    svg.text(3100, 588, "串行采样循环 step i = 0..6 (初值 state=0, prev=anchor)", size=12.0, weight="700", fill="#065F46", anchor="start")
+    svg.text(3100, 588, "串行采样循环 step i = 0..6 (state [B,256] BF16, prev [B] I64)", size=11.4, weight="700", fill="#065F46", anchor="start")
 
-    svg.box(3188, 634, 184, 44, "prev_tok → markov_w1", sublabel="Embed(201024→256)", fill=C_EMERALD, stroke="#047857", size=11.8, sub_size=10.0)
-    svg.box(3394, 634, 184, 44, "Concat [state, emb]", sublabel="512 → 768 (+ ctx[i])", fill="#059669", stroke="#065F46", size=11.8, sub_size=10.0)
+    svg.box(3188, 634, 184, 44, "prev → markov_w1", sublabel="[201024,256] → [B,256] BF16", fill=C_EMERALD, stroke="#047857", size=11.4, sub_size=9.6)
+    svg.box(3394, 634, 184, 44, "Concat [state, emb]", sublabel="[B,512] BF16 → raw [B,768] FP32", fill="#059669", stroke="#065F46", size=11.2, sub_size=9.4)
     svg.arrow([(3280, 634), (3300, 634)], color_key="emerald")
 
     svg.arrow([(3394, 656), (3394, 680)], color_key="emerald")
-    svg.box(3295, 706, 392, 46, "markov_gate (类 GRU 门控 · BF16 对齐)", sublabel="state = g⊙state + (1−g)⊙tanh(c)  |  latent = tanh(o) [256]", fill="#059669", stroke="#065F46", size=11.8, sub_size=10.0)
+    svg.box(3295, 706, 392, 46, "markov_gate (类 GRU 门控 · BF16 对齐)", sublabel="state [B,256] BF16  |  latent [B,256] BF16 = tanh(o)", fill="#059669", stroke="#065F46", size=11.8, sub_size=10.0)
 
     svg.arrow([(3204, 729), (3204, 764)], color_key="emerald")
-    svg.box(3204, 790, 214, 46, "Folded Head (FP64 预折叠)", sublabel="(lm_head@hidden_out)·latent", fill=C_TEAL_DARK, stroke="#115E59", size=11.4, sub_size=9.8)
+    svg.box(3204, 790, 214, 46, "fold_weight [V/TP,256] BF16", sublabel="FP64 预折叠 → bias [B,V/TP] BF16", fill=C_TEAL_DARK, stroke="#115E59", size=11.0, sub_size=9.4)
 
     # Clean non-crossing merge: Folded Head -> (+) <- Base Logits (from top at x=3362) -> Softcap30!
     svg.arrow([(3311, 790), (3346, 790)], color_key="emerald")
@@ -1702,9 +1751,9 @@ def draw_right_column(svg: SVGBuilder) -> None:
     # Route base_logits cleanly along far-right gutter x=3515 -> left at y=748 -> straight into top of (+)
     svg.arrow([(3514, 400), (3514, 748), (3362, 748), (3362, 774)], color_key="blue", width=1.8)
     svg.arrow([(3376, 790), (3398, 790)], color_key="emerald")
-    svg.box(3448, 790, 96, 44, "Softcap30", sublabel="AllGather", fill=C_BLUE_DARK, stroke="#1E3A8A", size=11.2, sub_size=9.8)
+    svg.box(3448, 790, 96, 44, "Softcap30", sublabel="AllGather BF16", fill=C_BLUE_DARK, stroke="#1E3A8A", size=11.0, sub_size=9.2)
 
-    svg.text(3295, 833, "Argmax / Sample → draft_tok[i] (回传作下步 prev_tok)", size=11.4, weight="700", fill="#065F46")
+    svg.text(3295, 833, "logits [B,200058] BF16 → Sample → draft_tokens[:,i] INT64", size=9.8, mono=True, weight="700", fill="#065F46")
 
     # =========================================================================
     # R2: Attention Prologue (Q/R Clip, Sheared Rel-Bias, K/V ShortConv)  (x=2170..3550, y=916..1476)
@@ -1718,24 +1767,24 @@ def draw_right_column(svg: SVGBuilder) -> None:
     qx = 2350
     rx_p = 2666
 
-    svg.text(qx, 1438, "q [T, 24, 128]", size=12.0, mono=True, fill=C_INK)
+    svg.text(qx, 1438, "q [T,24,128] BF16", size=11.4, mono=True, fill=C_INK)
     svg.arrow([(qx, 1424), (qx, 1396)], color_key="green")
-    svg.box(qx, 1372, 232, 42, "q × q_scale → L2-Clip", sublabel="threshold = 16√2 ≈ 22.627", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.4, sub_size=10.4)
+    svg.box(qx, 1372, 240, 42, "q × q_scale [24,128] BF16", sublabel="FP32 L2-Clip ≤ 16√2 (22.627)", fill=C_GREEN, stroke=C_GREEN_DARK, size=11.8, sub_size=10.0)
     svg.arrow([(qx, 1351), (qx, 1312)], color_key="green")
-    svg.box(qx, 1286, 232, 46, "[Full] × Log-Scaling τ(pos)", sublabel="1 + 0.1·ln(max((pos+1)/8192, 1))", fill=C_GREEN_DARK, stroke="#365314", size=12.0, sub_size=10.0)
+    svg.box(qx, 1286, 240, 46, "[Full] × tau [T] FP32", sublabel="1 + 0.1·ln(max((pos+1)/8192, 1))", fill=C_GREEN_DARK, stroke="#365314", size=11.8, sub_size=9.8)
     svg.arrow([(qx, 1263), (qx, 1134)], color_key="green")
-    svg.box(qx, 1106, 232, 48, "clipped_q [T, 24, 128]", sublabel="送入 FA4 / tcgen05 / Triton Attn", fill="#FFFFFF", text_color=C_GREEN_DARK, stroke=C_GREEN_DARK, stroke_width=1.8, size=12.6, sub_size=10.2)
+    svg.box(qx, 1106, 240, 48, "clipped_q [T,24,128] BF16", sublabel="送入 FA4 / tcgen05 / Triton Attn", fill="#FFFFFF", text_color=C_GREEN_DARK, stroke=C_GREEN_DARK, stroke_width=1.8, size=12.0, sub_size=10.0)
 
-    svg.text(rx_p, 1438, "r [T, 24, 16]", size=12.0, mono=True, fill=C_INK)
+    svg.text(rx_p, 1438, "r [T,24,16] BF16", size=11.4, mono=True, fill=C_INK)
     svg.arrow([(rx_p, 1424), (rx_p, 1396)], color_key="green")
-    svg.box(rx_p, 1372, 248, 42, "r × r_scale → L2-Clip", sublabel="threshold = 8.0", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.4, sub_size=10.4)
+    svg.box(rx_p, 1372, 252, 42, "r × r_scale [24,16] BF16", sublabel="FP32 L2-Clip ≤ 8.0", fill=C_GREEN, stroke=C_GREEN_DARK, size=11.8, sub_size=10.0)
     svg.arrow([(rx_p, 1351), (rx_p, 1312)], color_key="green")
-    svg.box(rx_p, 1286, 248, 46, "[Full] × Log-Scaling τ(pos)", sublabel="与 Q 共享同一 FP32 τ(pos)", fill=C_GREEN_DARK, stroke="#365314", size=12.0, sub_size=10.0)
+    svg.box(rx_p, 1286, 252, 46, "[Full] × tau [T] FP32", sublabel="与 Q 共享同一 FP32 tau [T]", fill=C_GREEN_DARK, stroke="#365314", size=11.8, sub_size=9.8)
     svg.arrow([(rx_p, 1263), (rx_p, 1226)], color_key="green")
 
-    svg.trap(rx_p, 1198, 256, 296, 52, "r @ rel_proj_shifted + mask", sublabel="8移位对齐表 [8, 17, 1536] · 内置因果/窗口 -inf", fill=C_TEAL_DARK, stroke="#115E59", size=12.0, sub_size=10.0)
+    svg.trap(rx_p, 1198, 260, 304, 52, "r @ rel_proj_shifted + mask", sublabel="[8,17,1536] BF16 · 内置因果/窗口 -inf", fill=C_TEAL_DARK, stroke="#115E59", size=11.8, sub_size=9.8)
     svg.arrow([(rx_p, 1172), (rx_p, 1134)], color_key="teal")
-    svg.box(rx_p, 1106, 296, 48, "Sheared Rel Logits [T+128, 24, 1280]", sublabel="128-row 剪切布局，免 FA4 预剪切 · extent=1024", fill="#FFFFFF", text_color=C_TEAL_DARK, stroke=C_TEAL_DARK, stroke_width=1.8, size=12.0, sub_size=9.8)
+    svg.box(rx_p, 1106, 304, 48, "rel_logits [T+128,24,1280] BF16", sublabel="128-row 剪切偏置 (sheared_bias) · extent=1024", fill="#FFFFFF", text_color=C_TEAL_DARK, stroke=C_TEAL_DARK, stroke_width=1.8, size=11.6, sub_size=9.6)
 
     svg.rect(2214, 1006, 610, 62, fill="#FFFFFF", stroke=C_GREEN, stroke_width=1.2, rx=8)
     svg.text_lines(
@@ -1757,144 +1806,213 @@ def draw_right_column(svg: SVGBuilder) -> None:
     kx = 3044
     vx_kv = 3354
 
-    svg.box(3198, 1424, 520, 40, "原始 k, v [T, 8, 128] → 写入 InklingConvState (滑窗 W=4)", fill="#FFE4E6", text_color=C_RED_DARK, stroke=C_RED, size=12.2)
+    svg.box(3198, 1424, 540, 40, "k, v [T,1024] BF16 → 写入 conv_state.kv_cache [blk,8,4,1024] BF16", fill="#FFE4E6", text_color=C_RED_DARK, stroke=C_RED, size=11.2)
     svg.arrow([(3198, 1404), (3198, 1384)], color_key="orange", head_end=False)
     svg.arrow([(3198, 1384), (kx, 1384), (kx, 1368)], color_key="orange")
     svg.arrow([(3198, 1384), (vx_kv, 1384), (vx_kv, 1368)], color_key="orange")
 
     # Local vs Full SConv boxes
-    svg.box(kx, 1330, 290, 72, "Local (20L): Static SConv", sublabel="y = (∑ w_{c,k}·x_{t−3+k} + x_t) / √5\nintra-batch 读 x · 跨步读 ConvState", fill=C_ORANGE, stroke=C_ORANGE_DARK, size=12.4, sub_size=10.1)
-    svg.box(vx_kv, 1330, 298, 72, "Full (4L): Dynamic SConv", sublabel="Δ = linear_k_groups(x_{k/v}, w_proj)\ny = (∑ (w_s + Δ)·x_{t−l} + x_t) / √9", fill=C_ORANGE_DARK, stroke="#9A3412", size=12.4, sub_size=10.1)
+    svg.box(kx, 1330, 294, 72, "Local (20L): Static SConv (BF16 W)", sublabel="w [1024,4] · y = (∑ w_k·x_{t−3+k}+x_t)/√5\nFP32 累加 → BF16 [T,8,128]", fill=C_ORANGE, stroke=C_ORANGE_DARK, size=11.6, sub_size=9.6)
+    svg.box(vx_kv, 1330, 302, 72, "Full (4L): Dynamic SConv (BF16 W)", sublabel="static_w [4,1024] + dyn [T,8,4] BF16\nFP32 累加 / √9 → BF16 [T,8,128]", fill=C_ORANGE_DARK, stroke="#9A3412", size=11.6, sub_size=9.6)
 
     svg.arrow([(kx, 1294), (kx, 1252)], color_key="orange")
     svg.arrow([(vx_kv, 1294), (vx_kv, 1252)], color_key="orange")
 
     # Post-conv K clip & V RMSNorm
-    svg.box(kx, 1222, 266, 54, "K: Per-Head L2-Clip", sublabel="‖k‖₂ ≤ 22.627 (clip_eps = 1e-6)", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.6, sub_size=10.5)
-    svg.box(vx_kv, 1222, 266, 54, "V: Weightless RMSNorm", sublabel="v / √(mean(v²) + 1e-6) (无 γ)", fill=C_BLUE, stroke=C_BLUE_DARK, size=12.6, sub_size=10.5)
+    svg.box(kx, 1222, 272, 54, "K: Per-Head L2-Clip (FP32)", sublabel="‖k‖₂ ≤ 22.627 → [T,8,128] BF16/FP8", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.0, sub_size=10.0)
+    svg.box(vx_kv, 1222, 272, 54, "V: Weightless RMSNorm (FP32)", sublabel="v/√(mean(v²)+1e-6) → [T,8,128] BF16/FP8", fill=C_BLUE, stroke=C_BLUE_DARK, size=11.8, sub_size=9.8)
 
     svg.arrow([(kx, 1195), (kx, 1156)], color_key="red")
     svg.arrow([(vx_kv, 1195), (vx_kv, 1156)], color_key="red")
 
     # Write Paged KV Cache
-    svg.box(3198, 1126, 560, 56, "写入 Paged KV Cache (key_cache, value_cache)", sublabel="BF16 (全平台) · Unit-Scale FP8 E4M3 (SM120 / SM8x, 裁剪后天然有界) · FP16 (SM120)", fill=C_RED, stroke=C_RED_DARK, size=12.6, sub_size=10.1)
+    svg.box(3198, 1126, 574, 56, "写入 key_cache / value_cache [num_blk, blk_sz, 8, 128]", sublabel="BF16 (全平台) · Unit-Scale FP8 E4M3 (SM120/SM8x, 裁剪后天然有界) · FP16 (SM120)", fill=C_RED, stroke=C_RED_DARK, size=11.8, sub_size=9.8)
     svg.kv_slots(3198, 1068, bar_w=14, bar_h=30, left_n=4, right_n=4)
     svg.text(3198, 1032, "每层每个 loop pass 各自拥有独立的 KV Cache 与 ConvState (48 份独立状态)", size=11.4, weight="700", fill=C_RED_DARK)
 
     # =========================================================================
     # R3: Relative-Bias GQA Attention (Inkling2Attention)  (x=2170..3550, y=1506..2266)
     # =========================================================================
-    svg.panel(2170, 1506, 1380, 760, "Relative-Bias GQA Attention (Inkling2Attention)", color=C_ORANGE_DARK, subtitle="24Q : 8KV (GQA 3:1) · head_dim=128 · Decode/Prefill 混合分流")
+    svg.panel(2170, 1506, 1380, 760, "Relative-Bias GQA Attention (Inkling2Attention)", color=C_ORANGE_DARK, subtitle="24Q : 8KV (3:1) · 单层仅用 Local SWA 或 Full Global 其一 · 混合分流")
 
-    # Left specs card (y=1546..1702, cleanly 12px ABOVE the orange Attention Core bar at y=1714!)
-    svg.rect(2192, 1546, 366, 156, fill=C_ORANGE_LIGHT, stroke=C_ORANGE, stroke_width=1.3, rx=9)
+    # Left specs card (y=1544..1696, cleanly 18px above Attention Core at y=1714!)
+    svg.rect(2192, 1544, 342, 152, fill=C_ORANGE_LIGHT, stroke=C_ORANGE, stroke_width=1.3, rx=9)
     svg.text_lines(
-        2204,
-        1554,
+        2202,
+        1551,
         [
-            "hidden_size = 2304   | head_dim = 128",
-            "heads = 24 (Q)       | kv_heads = 8 (3:1)",
-            "d_rel = 16           | rel_extent = 1024",
-            "window_size = 1024   | sconv_W = 4",
-            "qk_clip = 22.63      | rel_clip = 8.0",
-            "log_tau_floor = 8192 | alpha = 0.1",
-            "40 Local + 8 Full Visits · scale = 1/√128",
-            "SM100: FA4+tcgen05   | SM90/120: Triton",
+            "hidden=2304 | head_dim=128 | 24Q:8KV",
+            "d_rel=16 | rel_extent=1024 | W_conv=4",
+            "qk_clip=22.63 | rel_clip=8.0 | τ_floor=8192",
+            "Local (40V): S_kv ≤ 1024 (Static SConv)",
+            "Full  (8V) : S_kv ≤ 1M   (Dyn SConv + τ)",
+            "KV Cache: BF16 (32KiB/tok) | FP8 (16KiB)",
+            "scale=1/√128 · SM100:FA4/tcgen05",
+            "SM90/120/8x: Triton rel_attention",
         ],
-        size=10.8,
-        line_h=17.8,
+        size=10.4,
+        line_h=17.4,
         mono=True,
         fill=C_INK,
     )
 
-    # Top output path (wo_ud + Gate & Sink)
-    ox = 2890
-    svg.arrow([(ox, 1546), (ox, 1514)], color_key="blk")
-    svg.text(ox + 96, 1528, "[T, 2304] (TP Partial)", size=11.8, mono=True, fill=C_INK)
+    # Top output path (wo_ud + output[T, 3072] merge + Prefill-only gate_sink)
+    ox = 2900
+    svg.arrow([(ox, 1540), (ox, 1512)], color_key="blk")
+    svg.text(ox - 12, 1525, "attn_partial [T,2304] BF16 (TP)", size=10.6, mono=True, fill=C_INK, anchor="end")
 
-    svg.trap(ox, 1570, 316, 250, 44, "RowParallelLinear (wo_ud · BF16)", sublabel="24×128 = 3072 → 2304 (reduce=False · +LoRA)", fill=C_ORANGE, stroke=C_ORANGE_DARK, size=12.8, sub_size=10.4)
-    svg.arrow([(ox, 1620), (ox, 1594)], color_key="blk")
+    svg.trap(ox, 1562, 324, 256, 42, "RowParallelLinear (wo_ud.weight)", sublabel="[2304,3072] BF16 (reduce=False · +LoRA)", fill=C_ORANGE, stroke=C_ORANGE_DARK, size=12.2, sub_size=9.8)
 
+    # Clean merge bus into wo_ud: output[:T_dec] (from Decode) + output[T_dec:] (from Prefill gate_sink) -> [T, 3072]
+    svg.arrow([(ox, 1602), (ox, 1585)], color_key="blk")
+    svg.text(ox + 12, 1592, "output [T, 3072] BF16", size=10.6, mono=True, weight="700", fill=C_INK, anchor="start")
+    # Horizontal merge bus at y=1602 connecting x=2676 (Decode direct) and x=3164 (Prefill gate_sink)
+    svg.arrow([(2676, 1602), (3164, 1602)], color_key="blk", head_end=False)
+
+    # Left Decode direct output (bypasses gate_sink because gate/sink is fused inside rel_decode_attention!)
+    svg.arrow([(2676, 1714), (2676, 1680)], color_key="orange", width=2.0)
+    svg.arrow([(2676, 1634), (2676, 1602)], color_key="orange", width=2.0, head_end=False)
+    svg.box(2676, 1656, 232, 44, "output[:T_dec] (已融合 Gate/Sink)", sublabel="[T_dec, 3072] BF16 · 直连 wo_ud", fill="#FFF8EB", text_color="#9A3412", stroke=C_ORANGE_DARK, size=11.0, sub_size=9.8)
+
+    # Right Prefill gate_sink (only runs on trailing T_pre tokens!)
+    px_gs = 3164
     svg.box(
-        ox,
-        1652,
-        464,
-        58,
-        "Fused Output Gate & Per-Token Attention Sink (gate_sink)",
-        sublabel="Y = attn_out ⊙ σ(gate) ⊙ σ(LSE − sink)   [T, 24×128]",
+        px_gs,
+        1656,
+        372,
+        52,
+        "Fused Gate & Sink (gate_sink · 仅 Prefill)",
+        sublabel="Y = out ⊙ σ(gate) ⊙ σ(LSE − sink) → [T_pre, 3072] BF16",
         fill=C_ORANGE_DARK,
         stroke="#9A3412",
-        size=12.8,
-        sub_size=10.8,
+        size=11.8,
+        sub_size=9.8,
     )
-    svg.arrow([(ox, 1712), (ox, 1683)], color_key="blk")
-    svg.text(ox + 114, 1698, "out(FP32) + lse [24, T]", size=11.4, mono=True, fill=C_INK)
+    svg.arrow([(px_gs, 1630), (px_gs, 1602)], color_key="blk", head_end=False)
+    svg.arrow([(px_gs, 1714), (px_gs, 1684)], color_key="blk")
+    svg.text(px_gs - 12, 1699, "out [T_pre,24,128] FP32 + lse [24,T_pre] FP32", size=9.8, mono=True, fill=C_INK, anchor="end")
 
-    # Attention Core bar (Split Decode/Verify vs Prefill)
-    svg.rect(2220, 1714, 1304, 84, fill=C_ORANGE, stroke=C_ORANGE_DARK, stroke_width=2.0, rx=10)
-    svg.text(2872, 1736, "Relative-Bias Paged GQA Attention Core  (qk + sheared_rel_bias / scale) × scale", size=14.6, weight="800", fill="#FFFFFF")
-    svg.box(2540, 1770, 560, 36, "Leading Decode/Verify → rel_decode_attention (Split-KV · 融合 Gate/Sink)", fill="#FFF8EB", text_color="#9A3412", stroke="#9A3412", size=11.6)
-    svg.box(3184, 1770, 624, 36, "Trailing Prefill → tml_fa4 (SM100 · plan_attention) / Triton rel_attention (SM90/120)", fill="#FFF8EB", text_color="#9A3412", stroke="#9A3412", size=11.4)
+    # Attention Core bar (Split Decode/Verify [0:T_dec] vs Prefill [T_dec:T])
+    svg.rect(2204, 1714, 1320, 84, fill=C_ORANGE, stroke=C_ORANGE_DARK, stroke_width=2.0, rx=10)
+    svg.text(2864, 1736, "Relative-Bias Paged GQA Attention Core  ·  softmax((Q·Kᵀ)/√128 + sheared_bias) · V", size=14.2, weight="800", fill="#FFFFFF")
+    svg.box(2540, 1770, 628, 36, "Leading Decode/Verify [0 : T_dec] → rel_decode_attention (Split-KV + 融合 Gate/Sink)", fill="#FFF8EB", text_color="#9A3412", stroke="#9A3412", size=11.2)
+    svg.box(3196, 1770, 620, 36, "Trailing Prefill [T_dec : T] → tml_fa4 (SM100) / Triton rel_attention (SM90/120)", fill="#FFF8EB", text_color="#9A3412", stroke="#9A3412", size=11.2)
 
-    # Bottom Input Bus (x_q or x_q, x_k, x_v)
+    # =========================================================================
+    # Bottom Inputs + qkvr + 5 Exact Tensor Channels (K, V, Q, R, Gate/Sink)
+    # =========================================================================
+    # Input arrow into qkvr bottom (y=2262 -> 2236)
+    svg.arrow([(2864, 2262), (2864, 2237)], color_key="blk", width=2.0)
+    svg.text(2878, 2251, "输入: Local P0 为 x_q [T,2304] | Full/Loop P1–2 为 (x_q,x_k,x_v): 3×[T,2304] BF16", size=10.2, mono=True, weight="700", fill=C_INK, anchor="start")
+
+    # Full-layer dynamic taps side feed from x_k, x_v into K/V ShortConv (line at y=2258, label cleanly above at y=2246!)
+    svg.arrow([(2864, 2258), (2188, 2258), (2188, 2096), (2214, 2096)], color_key="green", dash="5,4", width=1.6)
+    svg.text(2216, 2246, "[Full] x_k,x_v [T,2304] → k/v_dynamic [T,8,4] BF16", size=9.4, mono=True, weight="600", fill=C_GREEN_DARK, anchor="start")
+
+    # qkvr box
     svg.box(
-        2862,
-        2222,
-        1040,
-        44,
-        "qkvr MergedColumnParallelLinear  (Local P0: 单 GEMM(x_q) · Full / Loop P1–2: 3 GEMM / SM120 qkv_bmm · +LoRA)",
-        sublabel="打包输出 6 路切片: q[3072] | r[384] | gate[3072] | sink[24] | k[1024] | v[1024]  (+ 8列对齐)",
+        2864,
+        2212,
+        1252,
+        46,
+        "qkvr MergedColumnParallelLinear  (Local P0: 单 GEMM · Full / Loop P1–2: 3 GEMM / SM120 qkv_bmm · +LoRA)",
+        sublabel="切片输出 6 路 BF16:  k [T,1024]  |  v [T,1024]  |  q [T,3072]  |  r [T,384]  |  gate [T,3072]  |  sinks [T,24]",
         fill=C_ORANGE,
         stroke=C_ORANGE_DARK,
-        size=12.2,
-        sub_size=10.3,
+        size=12.0,
+        sub_size=10.4,
     )
 
-    # 4 vertical columns rising from qkvr to Attention Core & Gate/Sink!
-    b_k = 2360   # K/V Local SWA Cache
-    b_f = 2670   # K/V Full Global Cache
-    b_qr = 3040  # Q & R Prologue
-    b_gs = 3404  # Gate & Sink bypass straight to gate_sink!
+    # 5 clean column x-positions
+    cx_k = 2334
+    cx_v = 2612
+    cx_q = 2906
+    cx_r = 3172
+    cx_gs = 3428
 
-    # Branch 1 & 2: K/V SConv -> Paged KV Caches
-    svg.arrow([(b_k, 2200), (b_k, 2144)], color_key="blk")
-    svg.arrow([(b_f, 2200), (b_f, 2144)], color_key="blk")
+    # ---- Channel 1 (K) & Channel 2 (V): Separate K and V transforms + Paged Key/Value Cache ----
+    svg.arrow([(cx_k, 2189), (cx_k, 2124)], color_key="blk")
+    svg.text(cx_k + 54, 2158, "k [T,1024]\nBF16", size=9.8, mono=True, fill=C_INK)
 
-    svg.box(2515, 2116, 540, 52, "K/V ShortConv (W=4) + K L2-Clip + V RMSNorm", sublabel="Local 20L: 静态卷积  |  Full 4L: 动态卷积 (x_k, x_v → dynamic_taps)", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.6, sub_size=10.4)
+    svg.arrow([(cx_v, 2189), (cx_v, 2124)], color_key="blk")
+    svg.text(cx_v + 54, 2158, "v [T,1024]\nBF16", size=9.8, mono=True, fill=C_INK)
 
-    svg.arrow([(b_k, 2090), (b_k, 2036)], color_key="red")
-    svg.arrow([(b_f, 2090), (b_f, 2036)], color_key="red")
+    svg.box(cx_k, 2096, 236, 52, "K ShortConv (W=4) + L2-Clip", sublabel="Static(Local)/Dyn(Full) · ‖k‖₂≤22.63", fill=C_GREEN, stroke=C_GREEN_DARK, size=11.6, sub_size=9.8)
+    svg.box(cx_v, 2096, 236, 52, "V ShortConv (W=4) + RMSNorm", sublabel="Static(Local)/Dyn(Full) · 无 γ 归一化", fill=C_BLUE, stroke=C_BLUE_DARK, size=11.4, sub_size=9.8)
 
-    svg.box(b_k, 2004, 240, 56, "Local SWA KV Cache", sublabel="win = 1024 · 40 Visits\n[1024, 8, 128]", fill=C_RED, stroke=C_RED_DARK, size=12.6, sub_size=10.2)
-    svg.kv_slots(b_k, 1938, bar_w=12, bar_h=30, left_n=2, right_n=2)
-    svg.arrow([(b_k, 1976), (b_k, 1956)], color_key="red", head_end=False)
-    svg.arrow([(b_k, 1922), (b_k, 1800)], color_key="red", width=2.0)
+    svg.arrow([(cx_k, 2070), (cx_k, 2022)], color_key="red")
+    svg.text(cx_k + 66, 2046, "k_new [T,8,128]\nBF16 / FP8", size=9.6, mono=True, fill=C_RED_DARK)
 
-    svg.box(b_f, 2004, 252, 56, "Full Global KV Cache", sublabel="1M Context · 8 Visits (L5/11/17/23)\n32 KiB/tok BF16 · 16 KiB/tok FP8", fill=C_RED_DARK, stroke="#7F1D1D", size=12.4, sub_size=9.8)
-    svg.kv_slots(b_f, 1938, bar_w=12, bar_h=30, left_n=2, right_n=2)
-    svg.arrow([(b_f, 1976), (b_f, 1956)], color_key="red", head_end=False)
-    svg.arrow([(b_f, 1922), (b_f, 1800)], color_key="red", width=2.0)
+    svg.arrow([(cx_v, 2070), (cx_v, 2022)], color_key="red")
+    svg.text(cx_v + 66, 2046, "v_new [T,8,128]\nBF16 / FP8", size=9.6, mono=True, fill=C_RED_DARK)
 
-    # Branch 3: Q & R Prologue
-    svg.arrow([(b_qr, 2200), (b_qr, 2116)], color_key="blk")
-    svg.box(b_qr, 2064, 344, 96, "Prologue: Q/R L2-Clip & Rel-Bias", sublabel="q×q_scale → clip(22.63) [×τ]\nr×r_scale → clip(8.0) [×τ] @ rel_proj_shifted\n→ clipped_q + Sheared Bias [T+128, 24, 1280]", fill=C_GREEN_LIGHT, text_color=C_GREEN_DARK, stroke=C_GREEN_DARK, stroke_width=1.8, dash="6,4", size=12.6, sub_size=10.0)
-    svg.arrow([(b_qr - 76, 2016), (b_qr - 76, 1800)], color_key="green", width=2.0)
-    svg.text(b_qr - 122, 1898, "clipped_q", size=11.2, mono=True, weight="700", fill=C_GREEN_DARK)
-    svg.arrow([(b_qr + 76, 2016), (b_qr + 76, 1800)], color_key="teal", width=2.0)
-    svg.text(b_qr + 132, 1898, "sheared_bias", size=11.2, mono=True, weight="700", fill=C_TEAL_DARK)
+    # Paged Key Cache & Value Cache (EXPLICITLY same layer's K & V, NOT dual Local+Full!)
+    svg.box(cx_k, 1990, 232, 58, "key_cache (Paged)", sublabel="[blk,B_kv,8,128] BF16/FP8\n写当前 slot · 读历史全/窗 Key", fill=C_RED, stroke=C_RED_DARK, size=12.0, sub_size=9.6)
+    svg.kv_slots(cx_k, 1932, bar_w=11, bar_h=26, left_n=2, right_n=2)
+    svg.arrow([(cx_k, 1961), (cx_k, 1947)], color_key="red", head_end=False)
+    svg.arrow([(cx_k, 1918), (cx_k, 1800)], color_key="red", width=2.0)
+    svg.text(cx_k - 60, 1844, "K [S_kv,8,128]\nBF16 / FP8", size=9.4, mono=True, weight="700", fill=C_RED_DARK)
 
-    # Branch 4: Gate & Sink bypass straight to gate_sink above Attention Core
-    svg.arrow([(b_gs, 2200), (b_gs, 1966)], color_key="orange")
-    svg.box(b_gs, 1934, 210, 56, "gate [T, 3072]\nsink [T, 24]", fill="#FEF3C7", text_color="#92400E", stroke=C_ORANGE_DARK, size=12.2)
-    svg.arrow([(b_gs, 1906), (b_gs, 1830), (3536, 1830), (3536, 1652), (3124, 1652)], color_key="orange", width=2.0)
+    svg.box(cx_v, 1990, 232, 58, "value_cache (Paged)", sublabel="[blk,B_kv,8,128] BF16/FP8\n写当前 slot · 读历史全/窗 Value", fill=C_RED_DARK, stroke="#7F1D1D", size=12.0, sub_size=9.6)
+    svg.kv_slots(cx_v, 1932, bar_w=11, bar_h=26, left_n=2, right_n=2)
+    svg.arrow([(cx_v, 1961), (cx_v, 1947)], color_key="red", head_end=False)
+    svg.arrow([(cx_v, 1918), (cx_v, 1800)], color_key="red", width=2.0)
+    svg.text(cx_v + 64, 1844, "V [S_kv,8,128]\nBF16 / FP8", size=9.4, mono=True, weight="700", fill=C_RED_DARK)
 
-    # Zoom lines from mini Prologue box up to R2 Prologue panel (strictly on right)
-    svg.zoom_line(2868, 2016, 2170, 1476, color=C_GREEN_DARK, opacity=0.45)
-    svg.zoom_line(3212, 2016, 3550, 1476, color=C_GREEN_DARK, opacity=0.65)
+    # Explicit single-layer S_kv mode badge seated cleanly IN THE GAP between cx_k=2334 and cx_v=2612 (ZERO arrow crossing!)
+    svg.box(
+        (cx_k + cx_v) / 2,
+        1876,
+        246,
+        42,
+        "单层二选一 (Local OR Full)",
+        sublabel="SWA ≤1024 (40V) | Global ≤1M (8V)",
+        fill="#FEF2F2",
+        text_color=C_RED_DARK,
+        stroke=C_RED,
+        stroke_width=1.4,
+        size=10.2,
+        sub_size=9.2,
+        rx=7,
+    )
+
+    # ---- Channel 3 (Q) & Channel 4 (R): Prologue Box (title centered cleanly between cx_q & cx_r!) ----
+    svg.rect(2772, 1964, 534, 166, fill=C_GREEN_LIGHT, stroke=C_GREEN_DARK, stroke_width=1.6, rx=10, dash="6,4")
+    svg.text((cx_q + cx_r) / 2, 1982, "Prologue (qr_clip_rel_tokens)", size=11.4, weight="700", fill=C_GREEN_DARK)
+
+    svg.arrow([(cx_q, 2189), (cx_q, 2106)], color_key="blk")
+    svg.text(cx_q + 56, 2158, "q [T,3072]\nBF16", size=9.8, mono=True, fill=C_INK)
+    svg.box(cx_q, 2056, 232, 92, "Q Scale + L2-Clip", sublabel="view [T,24,128] BF16\n× q_scale → clip(22.63)\n[Full] × tau [T] FP32", fill="#FFFFFF", text_color=C_GREEN_DARK, stroke=C_GREEN_DARK, size=11.6, sub_size=9.6)
+    svg.arrow([(cx_q, 2010), (cx_q, 1800)], color_key="green", width=2.0)
+    svg.text(cx_q - 58, 1894, "clipped_q\n[T,24,128]\nBF16", size=9.4, mono=True, weight="700", fill=C_GREEN_DARK)
+
+    svg.arrow([(cx_r, 2189), (cx_r, 2106)], color_key="blk")
+    svg.text(cx_r + 52, 2158, "r [T,384]\nBF16", size=9.8, mono=True, fill=C_INK)
+    svg.box(cx_r, 2056, 242, 92, "R Clip + Rel-Bias Proj", sublabel="view [T,24,16] · clip(8.0) [×τ]\n@ rel_proj_shifted [8,17,1536]\n→ 128-row 剪切布局 + 掩码", fill="#FFFFFF", text_color=C_TEAL_DARK, stroke=C_TEAL_DARK, size=11.4, sub_size=9.4)
+    svg.arrow([(cx_r, 2010), (cx_r, 1800)], color_key="teal", width=2.0)
+    svg.text(cx_r + 74, 1894, "rel_logits\n[T+128,24,1280]\nBF16", size=9.4, mono=True, weight="700", fill=C_TEAL_DARK)
+
+    # ---- Channel 5 (Gate & Sink): Explicitly forks to Decode kernel [:T_dec] AND Prefill gate_sink [T_dec:]! ----
+    svg.arrow([(cx_gs, 2189), (cx_gs, 2068)], color_key="orange")
+    svg.text(cx_gs - 64, 2158, "gate [T,3072]\nsinks [T,24] BF16", size=9.2, mono=True, fill=C_ORANGE_DARK)
+    svg.box(cx_gs, 2036, 184, 60, "gate [T,3072] BF16\nsinks [T,24] BF16", fill="#FEF3C7", text_color="#92400E", stroke=C_ORANGE_DARK, size=10.8)
+
+    # Fork 1: [:T_dec] -> into Decode/Verify Attention Core
+    svg.arrow([(cx_gs, 2006), (cx_gs, 1938)], color_key="orange", head_end=False)
+    svg.arrow([(cx_gs, 1938), (3344, 1938), (3344, 1834), (2754, 1834), (2754, 1800)], color_key="orange", width=1.8, dash="5,4")
+    svg.text((cx_q + cx_r) / 2, 1821, "gate/sinks [:T_dec] → 融合进 Decode", size=9.4, mono=True, weight="700", fill=C_ORANGE_DARK)
+
+    # Fork 2: [T_dec:] -> up right rail into Prefill gate_sink
+    svg.arrow([(cx_gs, 1938), (3536, 1938), (3536, 1656), (3352, 1656)], color_key="orange", width=2.0)
+    svg.text(3452, 1924, "[T_dec:] → Prefill", size=9.6, mono=True, weight="700", fill=C_ORANGE_DARK)
+
+    # Zoom lines from Prologue box up to R2 Prologue panel (strictly on right)
+    svg.zoom_line(2772, 1964, 2170, 1476, color=C_GREEN_DARK, opacity=0.45)
+    svg.zoom_line(3306, 1964, 3550, 1476, color=C_GREEN_DARK, opacity=0.65)
 
     # Zoom lines from K/V SConv down to R4 Cache/Hardware panel
-    svg.zoom_line(2245, 2142, 2170, 2296, color=C_PERI_DARK, opacity=0.6)
-    svg.zoom_line(2785, 2142, 3550, 2296, color=C_PERI_DARK, opacity=0.6)
+    svg.zoom_line(2216, 2122, 2170, 2296, color=C_PERI_DARK, opacity=0.55)
+    svg.zoom_line(2730, 2122, 3550, 2296, color=C_PERI_DARK, opacity=0.55)
 
     # =========================================================================
     # R4: 4-Stream ConvState, Hardware Kernel Dispatch & Exact Memory Accounting  (x=2170..3550, y=2296..2922)
