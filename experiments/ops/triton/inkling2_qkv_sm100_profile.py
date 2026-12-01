@@ -470,7 +470,9 @@ def parse_ncu_csv(csv_path: str, num_sms: int = 148) -> None:
             return val * 1024.0 * 1024.0
         return val
 
-    print(f"=== NCU REPORT (SM103, SMs={num_sms}, {len(data_rows)} launches) ===")
+    cc_raw = data_rows[0][col["CC"]].strip() if data_rows and "CC" in col else "10.3"
+    sm_label = "SM" + cc_raw.replace(".", "")
+    print(f"=== NCU REPORT ({sm_label}, SMs={num_sms}, {len(data_rows)} launches) ===")
     print("\n=== TABLE 1: PER-LAUNCH OVERVIEW, OCCUPANCY & PIPES ===")
     hdr1 = (
         f"{'ID':>2} | {'Case':<13} | {'Var':<8} | {'Config':<25} | {'Grid':<11} | "
