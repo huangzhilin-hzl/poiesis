@@ -97,11 +97,13 @@ def _next_pow2(x: int) -> int:
     return 1 << (x - 1).bit_length() if x > 1 else 1
 
 
-def _segment_tiles(k_start: int, v_start: int, n: int, bn: int) -> tuple[int, int, int]:
+def _segment_tiles(
+    k_start: int, v_start: int, out_features: int, block_n: int
+) -> tuple[int, int, int]:
     return (
-        _cdiv(k_start, bn),
-        _cdiv(v_start - k_start, bn),
-        _cdiv(n - v_start, bn),
+        _cdiv(k_start, block_n),
+        _cdiv(v_start - k_start, block_n),
+        _cdiv(out_features - v_start, block_n),
     )
 
 
@@ -110,60 +112,85 @@ def _pad8(n: int) -> int:
 
 
 def plan_qkv_linear(
-    m: int, k: int, k_start: int, v_start: int, n: int, num_sms: int
+    num_tokens: int,
+    hidden_size: int,
+    k_start: int,
+    v_start: int,
+    out_features: int,
+    num_sms: int,
 ) -> dict:
     """Exact tile/schedule plan matching `vllm/models/inkling2/nvidia/ops/qkv_sm100.py`."""
-    n_tiles_64 = sum(_segment_tiles(k_start, v_start, n, 64))
-    if m <= _LOW_M_MAX_TOKENS:
-        bm = 16 if m <= 16 else 32
-        if n_tiles_64 > num_sms:
-            bn, target_bk, max_stages = 64, 128, 5
-        elif n_tiles_64 >= num_sms // 2:
-            bn, target_bk, max_stages = 64, 256, 4
-        elif n_tiles_64 >= num_sms // 4:
-            bn, target_bk, max_stages = 32, 256, 4
+    total_tiles_bn64 = sum(_segment_tiles(k_start, v_start, out_features, 64))
+    if num_tokens <= _LOW_M_MAX_TOKENS:
+        block_m = 16 if num_tokens <= 16 else 32
+        if total_tiles_bn64 > num_sms:
+            block_n, target_block_k, max_stages = 64, 128, 5
+        elif total_tiles_bn64 >= num_sms // 2:
+            block_n, target_block_k, max_stages = 64, 256, 4
+        elif total_tiles_bn64 >= num_sms // 4:
+            block_n, target_block_k, max_stages = 32, 256, 4
         else:
-            bn, target_bk, max_stages = 16, 256, 4
-        bk = (
-            target_bk
-            if k >= target_bk
-            else (128 if k >= 128 else max(16, _next_pow2(k)))
+            block_n, target_block_k, max_stages = 16, 256, 4
+        block_k = (
+            target_block_k
+            if hidden_size >= target_block_k
+            else (
+                128
+                if hidden_size >= 128
+                else max(16, _next_pow2(hidden_size))
+            )
         )
-        tq, tk, tv = _segment_tiles(k_start, v_start, n, bn)
-        num_stages = min(max_stages, max(2, _cdiv(k, bk)))
+        num_q_tiles, num_k_tiles, num_v_tiles = _segment_tiles(
+            k_start, v_start, out_features, block_n
+        )
+        num_stages = min(max_stages, max(2, _cdiv(hidden_size, block_k)))
         return {
             "kernel": "tma_w",
-            "bm": bm,
-            "bn": bn,
-            "bk": bk,
-            "tq": tq,
-            "tk": tk,
-            "tv": tv,
-            "grid": (tq + tk + tv, _cdiv(m, bm)),
+            "bm": block_m,
+            "bn": block_n,
+            "bk": block_k,
+            "tq": num_q_tiles,
+            "tk": num_k_tiles,
+            "tv": num_v_tiles,
+            "grid": (
+                num_q_tiles + num_k_tiles + num_v_tiles,
+                _cdiv(num_tokens, block_m),
+            ),
             "num_warps": 4,
             "num_stages": num_stages,
-            "desc": f"tma_w_m{bm}n{bn}k{bk}_s{num_stages}",
+            "desc": f"tma_w_m{block_m}n{block_n}k{block_k}_s{num_stages}",
         }
 
-    bm = 64 if m <= 64 else 128
-    bn = 128 if n_tiles_64 > num_sms else 64
-    bk = 128 if k >= 128 else max(16, _next_pow2(k))
-    tq, tk, tv = _segment_tiles(k_start, v_start, n, bn)
-    num_warps = 8 if bn == 128 else 4
-    max_stages = (4 if bm == 64 else 3) if bn == 128 else (5 if bm == 64 else 4)
-    num_stages = min(max_stages, max(2, _cdiv(k, bk)))
+    block_m = 64 if num_tokens <= 64 else 128
+    block_n = 128 if total_tiles_bn64 > num_sms else 64
+    block_k = (
+        128 if hidden_size >= 128 else max(16, _next_pow2(hidden_size))
+    )
+    num_q_tiles, num_k_tiles, num_v_tiles = _segment_tiles(
+        k_start, v_start, out_features, block_n
+    )
+    num_warps = 8 if block_n == 128 else 4
+    max_stages = (
+        (4 if block_m == 64 else 3)
+        if block_n == 128
+        else (5 if block_m == 64 else 4)
+    )
+    num_stages = min(max_stages, max(2, _cdiv(hidden_size, block_k)))
     return {
         "kernel": "tma4",
-        "bm": bm,
-        "bn": bn,
-        "bk": bk,
-        "tq": tq,
-        "tk": tk,
-        "tv": tv,
-        "grid": (tq + tk + tv, _cdiv(m, bm)),
+        "bm": block_m,
+        "bn": block_n,
+        "bk": block_k,
+        "tq": num_q_tiles,
+        "tk": num_k_tiles,
+        "tv": num_v_tiles,
+        "grid": (
+            num_q_tiles + num_k_tiles + num_v_tiles,
+            _cdiv(num_tokens, block_m),
+        ),
         "num_warps": num_warps,
         "num_stages": num_stages,
-        "desc": f"tma4_m{bm}n{bn}k{bk}_w{num_warps}s{num_stages}",
+        "desc": f"tma4_m{block_m}n{block_n}k{block_k}_w{num_warps}s{num_stages}",
     }
 
 
@@ -600,125 +627,143 @@ def _build_gpu_module():
         mm_bf16 = None
         has_flashinfer = False
 
-    # Exact kernels from vllm/models/inkling2/nvidia/ops/qkv_sm100.py (PR #3, 2ee9567e18)
-    @triton.jit(do_not_specialize=["M", "N", "S1", "S2", "TILES_Q", "TILES_K"])
+    # Exact kernels from vllm/models/inkling2/nvidia/ops/qkv_sm100.py
+    @triton.jit(
+        do_not_specialize=["M", "N", "k_start", "v_start", "num_q_tiles", "num_k_tiles"]
+    )
     def _separate_qkv_low_m_kernel(
-        XQ,
-        XK,
-        XV,
-        WDesc,
-        Y,
+        x_q_ptr,
+        x_k_ptr,
+        x_v_ptr,
+        weight_desc,
+        out_ptr,
         M,
         N,
         K: tl.constexpr,
-        S1,
-        S2,
-        SXQ,
-        SXK,
-        SXV,
-        TILES_Q,
-        TILES_K,
-        BM: tl.constexpr,
-        BN: tl.constexpr,
-        BK: tl.constexpr,
+        k_start,
+        v_start,
+        stride_xq_m,
+        stride_xk_m,
+        stride_xv_m,
+        num_q_tiles,
+        num_k_tiles,
+        BLOCK_SIZE_M: tl.constexpr,
+        BLOCK_SIZE_N: tl.constexpr,
+        BLOCK_SIZE_K: tl.constexpr,
     ):
         """Low-M (`1 <= M <= 32`) separate-input QKV with TMA weight loads."""
         tl.extra.cuda.gdc_wait()
-        pid_n = tl.program_id(0)
-        pid_m = tl.program_id(1)
-        if pid_n < TILES_Q:
-            local_n, seg_off, seg_n, x_ptr, sx = pid_n * BN, 0, S1, XQ, SXQ
-        elif pid_n < TILES_Q + TILES_K:
-            local_n, seg_off, seg_n, x_ptr, sx = (
-                (pid_n - TILES_Q) * BN,
-                S1,
-                S2 - S1,
-                XK,
-                SXK,
-            )
+        pid_n = tl.program_id(axis=0)
+        pid_m = tl.program_id(axis=1)
+        if pid_n < num_q_tiles:
+            seg_col_offset = pid_n * BLOCK_SIZE_N
+            seg_col_start = 0
+            seg_num_cols = k_start
+            x_ptr = x_q_ptr
+            stride_x_m = stride_xq_m
+        elif pid_n < num_q_tiles + num_k_tiles:
+            seg_col_offset = (pid_n - num_q_tiles) * BLOCK_SIZE_N
+            seg_col_start = k_start
+            seg_num_cols = v_start - k_start
+            x_ptr = x_k_ptr
+            stride_x_m = stride_xk_m
         else:
-            local_n, seg_off, seg_n, x_ptr, sx = (
-                (pid_n - TILES_Q - TILES_K) * BN,
-                S2,
-                N - S2,
-                XV,
-                SXV,
-            )
+            seg_col_offset = (pid_n - num_q_tiles - num_k_tiles) * BLOCK_SIZE_N
+            seg_col_start = v_start
+            seg_num_cols = N - v_start
+            x_ptr = x_v_ptr
+            stride_x_m = stride_xv_m
 
-        m0 = pid_m * BM
-        w_n0 = seg_off + local_n
-        rows = m0 + tl.arange(0, BM)
-        cols = local_n + tl.arange(0, BN)
-        r_mask = rows[:, None] < M
-        c_mask = cols[None, :] < seg_n
-        acc = tl.zeros((BM, BN), tl.float32)
+        row_start = pid_m * BLOCK_SIZE_M
+        weight_row_start = seg_col_start + seg_col_offset
+        offs_m = row_start + tl.arange(0, BLOCK_SIZE_M)
+        seg_offs_n = seg_col_offset + tl.arange(0, BLOCK_SIZE_N)
+        row_mask = offs_m[:, None] < M
+        col_mask = seg_offs_n[None, :] < seg_num_cols
+        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
 
-        for k0 in range(0, K, BK):
-            ks = k0 + tl.arange(0, BK)
-            w = WDesc.load([w_n0, k0])
-            x = tl.load(
-                x_ptr + rows[:, None].to(tl.int64) * sx + ks[None, :],
-                r_mask & (ks[None, :] < K),
+        for k_offset in range(0, K, BLOCK_SIZE_K):
+            offs_k = k_offset + tl.arange(0, BLOCK_SIZE_K)
+            weight_tile = weight_desc.load([weight_row_start, k_offset])
+            x_tile = tl.load(
+                x_ptr + offs_m[:, None].to(tl.int64) * stride_x_m + offs_k[None, :],
+                mask=row_mask & (offs_k[None, :] < K),
                 other=0.0,
             )
-            acc = tl.dot(x, w.T, acc)
+            accumulator = tl.dot(x_tile, weight_tile.T, accumulator)
 
         tl.store(
-            Y + rows[:, None].to(tl.int64) * N + (seg_off + cols)[None, :],
-            acc.to(Y.dtype.element_ty),
-            r_mask & c_mask,
+            out_ptr
+            + offs_m[:, None].to(tl.int64) * N
+            + (seg_col_start + seg_offs_n)[None, :],
+            accumulator.to(out_ptr.dtype.element_ty),
+            mask=row_mask & col_mask,
         )
         tl.extra.cuda.gdc_launch_dependents()
 
-    @triton.jit(do_not_specialize=["M", "N", "S1", "S2", "TILES_Q", "TILES_K"])
+    @triton.jit(
+        do_not_specialize=["M", "N", "k_start", "v_start", "num_q_tiles", "num_k_tiles"]
+    )
     def _separate_qkv_tcgen05_kernel(
-        XQDesc,
-        XKDesc,
-        XVDesc,
-        WDesc,
-        Y,
+        x_q_desc,
+        x_k_desc,
+        x_v_desc,
+        weight_desc,
+        out_ptr,
         M,
         N,
         K: tl.constexpr,
-        S1,
-        S2,
-        TILES_Q,
-        TILES_K,
-        BM: tl.constexpr,
-        BN: tl.constexpr,
-        BK: tl.constexpr,
+        k_start,
+        v_start,
+        num_q_tiles,
+        num_k_tiles,
+        BLOCK_SIZE_M: tl.constexpr,
+        BLOCK_SIZE_N: tl.constexpr,
+        BLOCK_SIZE_K: tl.constexpr,
     ):
         """Mid-M (`33 <= M <= 128`) separate-input QKV with 4 TMA descriptors."""
         tl.extra.cuda.gdc_wait()
-        pid_n = tl.program_id(0)
-        pid_m = tl.program_id(1)
-        m0 = pid_m * BM
-        acc = tl.zeros((BM, BN), tl.float32)
-        tiles_k_dim: tl.constexpr = (K + BK - 1) // BK
-        if pid_n < TILES_Q:
-            local_n, seg_off, seg_n = pid_n * BN, 0, S1
-            for kt in tl.range(tiles_k_dim, warp_specialize=True):
-                k0 = kt * BK
-                acc = tl.dot(XQDesc.load([m0, k0]), WDesc.load([local_n, k0]).T, acc)
-        elif pid_n < TILES_Q + TILES_K:
-            local_n, seg_off, seg_n = (pid_n - TILES_Q) * BN, S1, S2 - S1
-            w_n0 = S1 + local_n
-            for kt in tl.range(tiles_k_dim, warp_specialize=True):
-                k0 = kt * BK
-                acc = tl.dot(XKDesc.load([m0, k0]), WDesc.load([w_n0, k0]).T, acc)
+        pid_n = tl.program_id(axis=0)
+        pid_m = tl.program_id(axis=1)
+        row_start = pid_m * BLOCK_SIZE_M
+        accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
+        NUM_K_TILES: tl.constexpr = (K + BLOCK_SIZE_K - 1) // BLOCK_SIZE_K
+        if pid_n < num_q_tiles:
+            seg_col_offset = pid_n * BLOCK_SIZE_N
+            seg_col_start = 0
+            seg_num_cols = k_start
+            for k_tile_idx in tl.range(NUM_K_TILES, warp_specialize=True):
+                k_offset = k_tile_idx * BLOCK_SIZE_K
+                x_tile = x_q_desc.load([row_start, k_offset])
+                weight_tile = weight_desc.load([seg_col_offset, k_offset])
+                accumulator = tl.dot(x_tile, weight_tile.T, accumulator)
+        elif pid_n < num_q_tiles + num_k_tiles:
+            seg_col_offset = (pid_n - num_q_tiles) * BLOCK_SIZE_N
+            seg_col_start = k_start
+            seg_num_cols = v_start - k_start
+            weight_row_start = k_start + seg_col_offset
+            for k_tile_idx in tl.range(NUM_K_TILES, warp_specialize=True):
+                k_offset = k_tile_idx * BLOCK_SIZE_K
+                x_tile = x_k_desc.load([row_start, k_offset])
+                weight_tile = weight_desc.load([weight_row_start, k_offset])
+                accumulator = tl.dot(x_tile, weight_tile.T, accumulator)
         else:
-            local_n, seg_off, seg_n = (pid_n - TILES_Q - TILES_K) * BN, S2, N - S2
-            w_n0 = S2 + local_n
-            for kt in tl.range(tiles_k_dim, warp_specialize=True):
-                k0 = kt * BK
-                acc = tl.dot(XVDesc.load([m0, k0]), WDesc.load([w_n0, k0]).T, acc)
+            seg_col_offset = (pid_n - num_q_tiles - num_k_tiles) * BLOCK_SIZE_N
+            seg_col_start = v_start
+            seg_num_cols = N - v_start
+            weight_row_start = v_start + seg_col_offset
+            for k_tile_idx in tl.range(NUM_K_TILES, warp_specialize=True):
+                k_offset = k_tile_idx * BLOCK_SIZE_K
+                x_tile = x_v_desc.load([row_start, k_offset])
+                weight_tile = weight_desc.load([weight_row_start, k_offset])
+                accumulator = tl.dot(x_tile, weight_tile.T, accumulator)
 
-        rows = m0 + tl.arange(0, BM)[:, None]
-        cols = local_n + tl.arange(0, BN)[None, :]
+        offs_m = row_start + tl.arange(0, BLOCK_SIZE_M)[:, None]
+        seg_offs_n = seg_col_offset + tl.arange(0, BLOCK_SIZE_N)[None, :]
         tl.store(
-            Y + rows.to(tl.int64) * N + (seg_off + cols),
-            acc.to(Y.dtype.element_ty),
-            (rows < M) & (cols < seg_n),
+            out_ptr + offs_m.to(tl.int64) * N + (seg_col_start + seg_offs_n),
+            accumulator.to(out_ptr.dtype.element_ty),
+            mask=(offs_m < M) & (seg_offs_n < seg_num_cols),
         )
         tl.extra.cuda.gdc_launch_dependents()
 
@@ -799,65 +844,71 @@ def _build_gpu_module():
         yv = base_linear(xv, w[k_end : k_end + kv_size])
         return yq, yk, yv
 
-    def use_qkv_linear(xq, xk, xv, w, k_start, v_start, num_sms):
-        m, k = xq.shape
-        n = w.shape[0]
-        if not (0 < m <= QKV_MAX_TOKENS and k >= 16 and k % 8 == 0):
+    def use_qkv_linear(x_q, x_k, x_v, weight, k_start, v_start, num_sms):
+        num_tokens, hidden_size = x_q.shape
+        out_features = weight.shape[0]
+        if not (
+            0 < num_tokens <= QKV_MAX_TOKENS
+            and hidden_size >= 16
+            and hidden_size % 8 == 0
+        ):
             return False
-        if m <= 2:
-            n_tiles_64 = sum(_segment_tiles(k_start, v_start, n, 64))
-            if (m == 1 and n_tiles_64 < num_sms // 2) or (
-                m == 2 and n_tiles_64 < num_sms // 4
+        if num_tokens <= 2:
+            total_tiles_bn64 = sum(_segment_tiles(k_start, v_start, out_features, 64))
+            if (num_tokens == 1 and total_tiles_bn64 < num_sms // 2) or (
+                num_tokens == 2 and total_tiles_bn64 < num_sms // 4
             ):
                 return False
         return True
 
-    def launch_plan(xq, xk, xv, w, k_start, v_start, plan, out=None):
-        m, k = xq.shape
-        n = w.shape[0]
+    def launch_plan(x_q, x_k, x_v, weight, k_start, v_start, plan, out=None):
+        num_tokens, hidden_size = x_q.shape
+        out_features = weight.shape[0]
         if out is None:
-            out = torch.empty((m, n), dtype=xq.dtype, device=xq.device)
+            out = torch.empty(
+                (num_tokens, out_features), dtype=x_q.dtype, device=x_q.device
+            )
         if plan["kernel"] == "tma_w":
             compiled = _separate_qkv_low_m_kernel[plan["grid"]](
-                xq,
-                xk,
-                xv,
-                TensorDescriptor.from_tensor(w, [plan["bn"], plan["bk"]]),
+                x_q,
+                x_k,
+                x_v,
+                TensorDescriptor.from_tensor(weight, [plan["bn"], plan["bk"]]),
                 out,
-                m,
-                n,
-                k,
+                num_tokens,
+                out_features,
+                hidden_size,
                 k_start,
                 v_start,
-                xq.stride(0),
-                xk.stride(0),
-                xv.stride(0),
+                x_q.stride(0),
+                x_k.stride(0),
+                x_v.stride(0),
                 plan["tq"],
                 plan["tk"],
-                BM=plan["bm"],
-                BN=plan["bn"],
-                BK=plan["bk"],
+                BLOCK_SIZE_M=plan["bm"],
+                BLOCK_SIZE_N=plan["bn"],
+                BLOCK_SIZE_K=plan["bk"],
                 num_warps=plan["num_warps"],
                 num_stages=plan["num_stages"],
                 launch_pdl=True,
             )
             return out, compiled
         compiled = _separate_qkv_tcgen05_kernel[plan["grid"]](
-            TensorDescriptor.from_tensor(xq, [plan["bm"], plan["bk"]]),
-            TensorDescriptor.from_tensor(xk, [plan["bm"], plan["bk"]]),
-            TensorDescriptor.from_tensor(xv, [plan["bm"], plan["bk"]]),
-            TensorDescriptor.from_tensor(w, [plan["bn"], plan["bk"]]),
+            TensorDescriptor.from_tensor(x_q, [plan["bm"], plan["bk"]]),
+            TensorDescriptor.from_tensor(x_k, [plan["bm"], plan["bk"]]),
+            TensorDescriptor.from_tensor(x_v, [plan["bm"], plan["bk"]]),
+            TensorDescriptor.from_tensor(weight, [plan["bn"], plan["bk"]]),
             out,
-            m,
-            n,
-            k,
+            num_tokens,
+            out_features,
+            hidden_size,
             k_start,
             v_start,
             plan["tq"],
             plan["tk"],
-            BM=plan["bm"],
-            BN=plan["bn"],
-            BK=plan["bk"],
+            BLOCK_SIZE_M=plan["bm"],
+            BLOCK_SIZE_N=plan["bn"],
+            BLOCK_SIZE_K=plan["bk"],
             num_warps=plan["num_warps"],
             num_stages=plan["num_stages"],
             launch_pdl=True,
