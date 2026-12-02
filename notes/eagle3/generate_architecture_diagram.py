@@ -12,7 +12,10 @@ Style modeled after the Inkling-2-Mini / DeepSeek-V4.1-Flash architecture diagra
 from __future__ import annotations
 
 import html
+import os
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
@@ -612,8 +615,8 @@ def draw_header_and_timeline(svg: SVGBuilder) -> None:
 
     # Stage 2: Autoregressive Draft Loop K steps
     draft_steps = [
-        (650, "Draft Step 1 (g ⊕ e_I)", 'fc_in → 1L Dec → a_I → Top-k ("do"...)', C_ORANGE, C_ORANGE_DARK),
-        (995, "Draft Step 2 (a_I ⊕ e_do)", '自反馈 a_I 替代 g_I → a_do → Top-k ("it"...)', C_ORANGE, C_ORANGE_DARK),
+        (650, "Draft Step 1 (g ⊕ e_I)", '2d→QKV · 1L Dec → a_I → Top-k ("do"...)', C_ORANGE, C_ORANGE_DARK),
+        (995, "Draft Step 2 (a_I ⊕ e_do)", '自反馈 pre-norm a_I → a_do → ("it"...)', C_ORANGE, C_ORANGE_DARK),
         (1340, "Draft Step 3..K (a_{s−1} ⊕ e)", "串行展开 Beam 树 · 维护 Draft KV Cache", C_ORANGE_DARK, "#92400E"),
     ]
     for idx, (cx_s, lbl, sub, fl, st) in enumerate(draft_steps):
@@ -645,16 +648,16 @@ def draw_header_and_timeline(svg: SVGBuilder) -> None:
         fill=C_TEAL, stroke=C_TEAL_DARK, size=12.8, sub_size=10.0,
     )
     svg.draw_bracket(1970, 2550, "Stage 3 · Exact Target Parallel Verification", C_TEAL_DARK, sy + 48)
-    svg.badge(2260, sy + 128, "Lossless: Greedy Argmax 或 拒绝采样 min(1, p/p̂)", fill=C_TEAL_LIGHT, text_color=C_TEAL_DARK, stroke=C_TEAL_DARK, w=350, h=20, size=10.4)
+    svg.badge(2260, sy + 128, "Lossless: Greedy Argmax 或 确定性树精确逐子验真 (保 p_target)", fill=C_TEAL_LIGHT, text_color=C_TEAL_DARK, stroke=C_TEAL_DARK, w=416, h=20, size=10.2)
 
     svg.arrow([(2550, cy), (2608, cy)], color_key="teal", width=2.2)
 
     # Stage 5: Accept + Commit + Next Tap
     svg.box(
         2865, cy, 510, bh,
-        "Accept Path (τ ∈ [1, K+1]) + Bonus Token",
-        sublabel="提交接受路径 Target KV & 提取新 [l, m, h] → 下一轮草稿",
-        fill=C_EMERALD_DARK, stroke="#065F46", size=12.6, sub_size=10.0,
+        "Emit τ = m+1 ∈ [1, K+1] Tokens (含 1 Bonus)",
+        sublabel="提交锚点+m 匹配槽 KV & [l,m,h]；新 Bonus 词作下轮锚点",
+        fill=C_EMERALD_DARK, stroke="#065F46", size=12.4, sub_size=10.0,
     )
     svg.draw_bracket(2610, 3120, "Stage 4 · Commit & Loop Back", "#065F46", sy + 48)
 
@@ -736,7 +739,7 @@ def draw_left_column(svg: SVGBuilder) -> None:
         654, 578,
         [
             "• 取消 L_reg 特征回归损失: 草稿层不再被迫逼近 f_{L−1}，专注预测 token 分布",
-            "• 直接预测 Target 分布: L_TTT = ∑_s KL(p_target ‖ p_draft^{(s)})",
+            "• 裁剪词表 KL 蒸馏: Target logits 投影至 V_draft 并重归一化后算 ∑_s KL",
             "• 强数据可扩展性: 接受率随训练语料规模单调上升 (α ≈ 0.88–0.92)",
         ],
         size=11.5, line_h=23.0, fill=C_INK,
@@ -782,29 +785,29 @@ def draw_left_column(svg: SVGBuilder) -> None:
     svg.arrow([(349, 1166), (416, 1192)], color_key="blue")
     svg.arrow([(349, 1238), (416, 1212)], color_key="orange")
 
-    svg.trap(534, 1202, 224, 184, 62, "fc_in (2d → d)", sublabel="压缩拼接向量至 d 维", fill=C_ORANGE, stroke=C_ORANGE_DARK, size=12.4, sub_size=10.0)
+    svg.trap(534, 1202, 224, 184, 62, "Norm + Concat 2d", sublabel="实际代码 2d 直入 QKV\n(论文图5示意 fc 降维)", fill=C_ORANGE, stroke=C_ORANGE_DARK, size=11.8, sub_size=9.5)
     svg.arrow([(646, 1202), (688, 1202)], color_key="orange")
 
-    svg.box(804, 1202, 226, 74, "1L Draft Decoder", sublabel="写入 Draft KV (Pos 0, 1)\n输出隐状态 a_I [d]", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.6, sub_size=10.0)
+    svg.box(804, 1202, 226, 74, "1L Draft Decoder", sublabel="写入 Draft KV (Pos 0, 1)\n输出 pre-norm a_I [d]", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.6, sub_size=9.8)
     svg.arrow([(917, 1202), (958, 1202)], color_key="indigo")
 
-    svg.box(1072, 1202, 220, 74, 'Draft LM-Head', sublabel='a_I → Top-k 采样\n产出草稿词 "do"', fill=C_EMERALD_DARK, stroke="#065F46", size=12.4, sub_size=10.2)
+    svg.box(1072, 1202, 220, 74, 'final_norm + LM-Head', sublabel='norm(a_I) → Top-k\n产出草稿词 "do"', fill=C_EMERALD_DARK, stroke="#065F46", size=12.0, sub_size=10.0)
 
     # Row 2: Step 2 (y=1306..1516)
     svg.rect(76, 1306, 1128, 206, fill="#FFF1F6", stroke=C_ROSE_DARK, stroke_width=1.5, rx=10)
-    svg.text(112, 1328, 'Step 2 (关键转折: "I" 尚未经目标模型校验 → 无 g_I! 改用 Step 1 草稿输出 a_I 替代)', size=13.2, weight="700", fill=C_ROSE_DARK, anchor="start")
+    svg.text(112, 1328, 'Step 2 (关键转折: "I" 尚未经目标模型校验 → 无 g_I! 改用 Step 1 pre-norm 输出 a_I 替代)', size=13.0, weight="700", fill=C_ROSE_DARK, anchor="start")
 
-    svg.box(244, 1418, 236, 74, "Pos 2: a_I ⊕ e_do", sublabel='用草稿特征 a_I [d] 替代 g_I\n+ 拼接新草稿词嵌入 e_do [d]', fill="#FCE7F3", text_color=C_ROSE_DARK, stroke=C_ROSE_DARK, stroke_width=2.0, size=12.0, sub_size=9.8)
+    svg.box(244, 1418, 236, 74, "Pos 2: a_I ⊕ e_do", sublabel='用 pre-norm a_I [d] 替代 g_I\n+ 拼接新草稿词嵌入 e_do [d]', fill="#FCE7F3", text_color=C_ROSE_DARK, stroke=C_ROSE_DARK, stroke_width=2.0, size=12.0, sub_size=9.6)
     svg.arrow([(362, 1418), (416, 1418)], color_key="rose")
-    svg.trap(534, 1418, 224, 184, 62, "fc_in (2d → d)", sublabel="同一套权重处理 [a; e]", fill=C_ROSE, stroke=C_ROSE_DARK, size=12.4, sub_size=10.0)
+    svg.trap(534, 1418, 224, 184, 62, "Norm + Concat 2d", sublabel="同一套 2d→QKV 权重", fill=C_ROSE, stroke=C_ROSE_DARK, size=11.8, sub_size=9.8)
     svg.arrow([(646, 1418), (688, 1418)], color_key="rose")
-    svg.box(804, 1418, 226, 74, "1L Draft Decoder", sublabel="注意力读取 Draft KV (0..1)\n追加 Pos 2 KV → 输出 a_do", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.6, sub_size=9.8)
+    svg.box(804, 1418, 226, 74, "1L Draft Decoder", sublabel="注意力读取 Draft KV (0..1)\n追加 Pos 2 KV → pre-norm a_do", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.4, sub_size=9.6)
     svg.arrow([(917, 1418), (958, 1418)], color_key="indigo")
-    svg.box(1072, 1418, 220, 74, 'Draft LM-Head', sublabel='a_do → Top-k 采样\n产出草稿词 "it"', fill=C_EMERALD_DARK, stroke="#065F46", size=12.4, sub_size=10.2)
+    svg.box(1072, 1418, 220, 74, 'final_norm + LM-Head', sublabel='norm(a_do) → Top-k\n产出草稿词 "it"', fill=C_EMERALD_DARK, stroke="#065F46", size=12.0, sub_size=10.0)
 
     # Clean feedback arrow routed along left gutter x=92 -> straight into left edge of Pos 2 (zero text overlap!)
     svg.arrow([(804, 1239), (804, 1295), (92, 1295), (92, 1418), (124, 1418)], color_key="rose", width=2.0, dash="6,4")
-    svg.badge(486, 1295, '自反馈传递 a_I & 新词 "do"', fill=C_ROSE_DARK, w=196, h=20, size=10.0)
+    svg.badge(486, 1295, '自反馈 pre-norm a_I & "do"', fill=C_ROSE_DARK, w=204, h=20, size=9.8)
 
     # Row 3: Step 3..K (y=1534..1738)
     svg.rect(76, 1534, 1128, 204, fill=C_VIOLET_LIGHT, stroke=C_VIOLET_DARK, stroke_width=1.5, rx=10)
@@ -812,14 +815,14 @@ def draw_left_column(svg: SVGBuilder) -> None:
 
     svg.box(244, 1646, 236, 72, "Pos 3: a_do ⊕ e_it", sublabel="每个活跃 Beam 节点各占一行\n[B_beam, 2d]", fill="#EDE9FE", text_color=C_VIOLET_DARK, stroke=C_VIOLET_DARK, stroke_width=1.8, size=12.0, sub_size=9.8)
     svg.arrow([(362, 1646), (416, 1646)], color_key="violet")
-    svg.trap(534, 1646, 224, 184, 60, "fc_in (2d → d)", sublabel="与 Step 1/2 共享权重", fill=C_VIOLET, stroke=C_VIOLET_DARK, size=12.4, sub_size=10.0)
+    svg.trap(534, 1646, 224, 184, 60, "Norm + Concat 2d", sublabel="与 Step 1/2 共享 2d→QKV", fill=C_VIOLET, stroke=C_VIOLET_DARK, size=11.8, sub_size=9.8)
     svg.arrow([(646, 1646), (688, 1646)], color_key="violet")
     svg.box(804, 1646, 226, 72, "1L Draft Decoder", sublabel="Tree Mask 注意力 (仅见祖先)\n输出 a_it → 续展至深度 K", fill=C_INDIGO, stroke=C_INDIGO_DARK, size=12.4, sub_size=9.8)
     svg.arrow([(917, 1646), (958, 1646)], color_key="indigo")
     svg.box(1072, 1646, 220, 72, "Beam Tree Expansion", sublabel='收集全部 K 层候选\n移交右侧 Global Rerank', fill=C_VIOLET_DARK, stroke="#4C1D95", size=12.2, sub_size=10.0)
 
     svg.arrow([(804, 1455), (804, 1523), (92, 1523), (92, 1646), (124, 1646)], color_key="violet", width=2.0, dash="6,4")
-    svg.badge(486, 1523, '自反馈传递 a_do & 新词 "it"', fill=C_VIOLET_DARK, w=196, h=20, size=10.0)
+    svg.badge(486, 1523, '自反馈 pre-norm a_do & "it"', fill=C_VIOLET_DARK, w=204, h=20, size=9.8)
 
     # =========================================================================
     # L3: Draft Vocabulary Compression & d2t Mapping (x=50..1230, y=1784..2496)
@@ -855,7 +858,7 @@ def draw_left_column(svg: SVGBuilder) -> None:
     svg.box(768, py, 232, 74, "LogSoftmax + Top-k", sublabel="在 V_draft 空间选 Top-k\ndraft_id ∈ [0, 32000)", fill=C_TEAL, stroke=C_TEAL_DARK, size=12.4, sub_size=10.2)
     svg.arrow([(884, py), (930, py)], color_key="teal")
 
-    svg.box(1068, py, 266, 80, "d2t 偏移查表映射", sublabel="target_id = draft_id + d2t[draft_id]\nd2t: [32000] INT32 (仅 128 KB)", fill=C_GREEN_DARK, stroke="#365314", size=12.6, sub_size=10.2)
+    svg.box(1068, py, 266, 80, "d2t 偏移查表映射", sublabel="target_id = draft_id + d2t[draft_id]\nd2t: [32000] INT64 (~256 KB · INT32 128 KB)", fill=C_GREEN_DARK, stroke="#365314", size=12.4, sub_size=9.8)
 
     # Concrete d2t mapping table visualization (y=2150..2470)
     svg.rect(76, 2152, 540, 318, fill="#FFFFFF", stroke=C_GREEN_DARK, stroke_width=1.5, rx=10)
@@ -902,7 +905,7 @@ def draw_left_column(svg: SVGBuilder) -> None:
     svg.rect(766, 2310, 96, 32, fill=C_INDIGO, stroke="none", rx=6)
     svg.text(711, 2326, "262 MB", size=10.8, weight="700", fill="#FFFFFF")
     svg.text(814, 2326, "240 MB", size=10.8, weight="700", fill="#FFFFFF")
-    svg.text(986, 2326, "总计 502 MB (提速 2.6×)", size=11.4, weight="700", fill=C_GREEN_DARK)
+    svg.text(986, 2326, "502 MB (权重字节比 2.6×)", size=11.0, weight="700", fill=C_GREEN_DARK)
 
     svg.text_lines(
         658, 2362,
@@ -935,9 +938,9 @@ def draw_center_spine(svg: SVGBuilder) -> None:
 
     svg.box(
         cx, 434, 880, 60,
-        "Lossless Acceptance & Commit (输出 τ ∈ [1, K+1] Tokens + Bonus Token)",
-        sublabel="Greedy: 最长匹配根路径 (x̂_i = argmax p) + Bonus  |  Sampling: 拒绝采样 min(1, p/p̂) + 残差分布",
-        fill=C_EMERALD_DARK, stroke="#065F46", size=13.2, sub_size=10.6,
+        "Lossless Verification & Emit (产出 τ = m+1 ∈ [1, K+1] 词: m 个匹配草稿 + 1 个目标词)",
+        sublabel="Greedy: 命中目标 argmax 的最长根路径 + Bonus  |  Sampling: 确定性树精确逐子验真 (保目标分布 p)",
+        fill=C_EMERALD_DARK, stroke="#065F46", size=12.8, sub_size=10.4,
     )
     svg.arrow([(cx, 496), (cx, 466)], color_key="emerald", width=2.2)
 
@@ -955,9 +958,9 @@ def draw_center_spine(svg: SVGBuilder) -> None:
 
     svg.box(
         2014, 646, 456, 48,
-        "回写接受路径 KV & 提取新 [l, m, h] → Round r+1",
-        sublabel="丢弃被拒分支槽位，保留 τ 个已确认状态",
-        fill="#ECFDF5", text_color="#065F46", stroke="#059669", size=11.2, sub_size=9.4,
+        "提交锚点+m匹配槽 KV & [l,m,h] → Round r+1",
+        sublabel="丢弃被拒分支；新采出的 Bonus 词作下轮新锚点 (尚无 KV)",
+        fill="#ECFDF5", text_color="#065F46", stroke="#059669", size=11.0, sub_size=9.2,
     )
 
     # Arrow from Dynamic Tree to Target Verify
@@ -999,59 +1002,63 @@ def draw_center_spine(svg: SVGBuilder) -> None:
     svg.text(cx + 16, 1093, "draft_logits [B_beam, V_draft] BF16/FP32", size=10.6, mono=True, fill=C_GREEN_DARK, anchor="start")
 
     svg.trap(
-        cx, 1148, 560, 440, 70,
+        cx, 1140, 560, 440, 62,
         "Reduced Draft LM-Head (d → V_draft)",
-        sublabel="高频裁剪词表 (如 V_draft = 32,000 ≪ V_target = 128K) · 降低 4×–6× 串行访存",
-        fill=C_GREEN, stroke=C_GREEN_DARK, size=13.4, sub_size=10.5,
+        sublabel="输入 final_norm(a_s) · 压缩词表 (如 V_draft=32K ≪ 128K)",
+        fill=C_GREEN, stroke=C_GREEN_DARK, size=13.0, sub_size=10.2,
     )
-    svg.arrow([(cx, 1218), (cx, 1185)], color_key="indigo", width=2.2)
-    svg.text(cx + 16, 1202, "draft_hidden a_s [B_beam, d] BF16 (经 final_norm)", size=10.6, mono=True, fill=C_INDIGO_DARK, anchor="start")
+    svg.arrow([(cx, 1200), (cx, 1173)], color_key="indigo", width=2.2)
+    svg.box(cx, 1212, 300, 26, "final_norm (RMSNorm · 仅送 LM-Head)", fill=C_INDIGO_LIGHT, text_color=C_INDIGO_DARK, stroke=C_INDIGO_DARK, stroke_width=1.3, size=10.2, rx=6)
+    svg.arrow([(cx, 1252), (cx, 1226)], color_key="indigo", width=2.2)
+    svg.text(cx + 16, 1239, "pre-norm a_s [B_beam, d] (反馈点在 norm 前!)", size=10.2, mono=True, weight="700", fill=C_ROSE_DARK, anchor="start")
 
-    # Single-Layer Llama-style Draft Transformer Block (y=1222..1558)
-    svg.rect(1366, 1222, 868, 336, fill="#FFFFFF", stroke=C_INDIGO_DARK, stroke_width=2.0, rx=12)
-    svg.text(1386, 1246, "1× Lightweight Draft Transformer Decoder Layer (占 Target 参数 <5%)", size=13.8, weight="700", fill=C_INDIGO_DARK, anchor="start")
+    # Single-Layer Llama-style Draft Transformer Block (y=1254..1574)
+    svg.rect(1366, 1254, 868, 320, fill="#FFFFFF", stroke=C_INDIGO_DARK, stroke_width=2.0, rx=12)
+    svg.text(1386, 1276, "1× Lightweight Draft Transformer Decoder Layer (占 Target 参数 <5%)", size=13.6, weight="700", fill=C_INDIGO_DARK, anchor="start")
 
-    # SwiGLU MLP + Residual
-    svg.circle_op(cx, 1280, 15, "plus", fill=C_INDIGO_DARK, stroke="#312E81")
-    svg.arrow([(cx, 1316), (cx, 1296)], color_key="indigo", width=2.0)
-    svg.box(cx, 1344, 520, 52, "SwiGLU Feed-Forward (gate_proj, up_proj, down_proj)", sublabel="d → d_ff → d · post_attention_layernorm", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.6, sub_size=10.2)
-    svg.arrow([(cx, 1396), (cx, 1372)], color_key="blk", width=2.0)
+    # SwiGLU MLP + Residual (second residual starts AFTER first adder y=1412 -> 1396!)
+    svg.circle_op(cx, 1304, 14, "plus", fill=C_INDIGO_DARK, stroke="#312E81")
+    svg.arrow([(cx, 1336), (cx, 1319)], color_key="indigo", width=2.0)
+    svg.box(cx, 1362, 520, 48, "SwiGLU Feed-Forward (gate_proj, up_proj, down_proj)", sublabel="d → d_ff → d · post_attention_layernorm", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.4, sub_size=10.0)
+    svg.arrow([(cx, 1412), (cx, 1388)], color_key="blk", width=2.0)
 
     # Attention + Draft KV Cache
-    svg.circle_op(cx, 1412, 15, "plus", fill=C_INDIGO_DARK, stroke="#312E81")
-    svg.arrow([(cx, 1448), (cx, 1428)], color_key="orange", width=2.0)
+    svg.circle_op(cx, 1428, 14, "plus", fill=C_INDIGO_DARK, stroke="#312E81")
+    svg.arrow([(cx, 1460), (cx, 1443)], color_key="orange", width=2.0)
 
-    svg.box(1646, 1482, 468, 64, "Tree / Causal GQA Self-Attention (Q, K, V, O)", sublabel="Step 1: Causal Mask  |  Step 2..K: 祖先 Tree Mask + RoPE", fill=C_ORANGE, stroke=C_ORANGE_DARK, size=12.6, sub_size=10.0)
-    svg.rect(1930, 1448, 280, 68, fill=C_RED_LIGHT, stroke=C_RED_DARK, stroke_width=1.5, rx=8)
-    svg.text(2070, 1466, "Draft KV Cache (1 Layer)", size=11.4, weight="700", fill=C_RED_DARK)
-    svg.kv_slots(2070, 1496, bar_w=11, bar_h=24, left_n=4, right_n=2, dots_w=22)
-    svg.arrow([(1880, 1482), (1928, 1482)], color_key="red", width=1.8, head_start=True)
+    svg.box(1646, 1494, 468, 64, "Tree / Causal GQA Self-Attention (2d → Q, K, V, O)", sublabel="实际 Llama EAGLE-3: Q/K/V 直接接收 2d 拼接向量 + RoPE\nStep 1: Causal Mask  |  Step 2..K: 祖先 Tree Mask", fill=C_ORANGE, stroke=C_ORANGE_DARK, size=12.2, sub_size=9.6)
+    svg.rect(1930, 1460, 280, 68, fill=C_RED_LIGHT, stroke=C_RED_DARK, stroke_width=1.5, rx=8)
+    svg.text(2070, 1478, "Draft KV Cache (1 Layer)", size=11.4, weight="700", fill=C_RED_DARK)
+    svg.kv_slots(2070, 1508, bar_w=11, bar_h=24, left_n=4, right_n=2, dots_w=22)
+    svg.arrow([(1880, 1494), (1928, 1494)], color_key="red", width=1.8, head_start=True)
 
-    # Residual skip line tapped directly off vertical input spine x=1800
-    svg.arrow([(cx, 1538), (1396, 1538), (1396, 1412), (1784, 1412)], color_key="indigo", width=1.6, dash="5,4")
-    svg.arrow([(1396, 1412), (1396, 1280), (1784, 1280)], color_key="indigo", width=1.6, dash="5,4")
+    # First residual: hidden_states (d-dim branch) routed cleanly along x=1396 (left of orange 2d box x=1480) into Attention (+) at y=1428
+    svg.arrow([(1556, 1750), (1396, 1750), (1396, 1428), (1785, 1428)], color_key="indigo", width=1.6, dash="5,4")
+    svg.text(1404, 1554, "hidden res [d]", size=9.4, mono=True, fill=C_INDIGO_DARK, anchor="start")
+    # Second residual: strictly from POST-ATTENTION output y = x + Attn (y=1402) into MLP (+) at y=1304!
+    svg.arrow([(cx, 1402), (1412, 1402), (1412, 1304), (1785, 1304)], color_key="indigo", width=1.6, dash="5,4")
 
-    # Input Norm & fc_in (2d -> d)
-    svg.arrow([(cx, 1598), (cx, 1516)], color_key="orange", width=2.2)
-    svg.text(cx + 16, 1578, "draft_in [B_beam, d] BF16", size=10.6, mono=True, fill=C_MUTED, anchor="start")
+    # Separate Norms + Concat [2d] feeding Attention Q/K/V directly (with conceptual fc_in note)
+    svg.arrow([(cx, 1606), (cx, 1528)], color_key="orange", width=2.2)
+    svg.text(cx + 16, 1590, "attn_in [B_beam, 2d] BF16", size=10.4, mono=True, fill=C_MUTED, anchor="start")
 
-    svg.trap(
-        cx, 1634, 580, 450, 68,
-        "Input Fusion Linear fc_in (2d → d)",
-        sublabel="融合 [上下文特征 (g 或 a_{s−1}) ⊕ 移位词嵌入 embed(token)]",
-        fill=C_ORANGE, stroke=C_ORANGE_DARK, size=13.4, sub_size=10.5,
+    svg.box(
+        cx, 1642, 640, 66,
+        "Separate RMSNorm + Concat [B_beam, 2d] → Direct Q/K/V Proj",
+        sublabel="SafeAILab/vLLM 实际权重无独立 fc_in，直接以 2d 输入 QKV (论文图5概念示意为 fc 降维)",
+        fill=C_ORANGE, stroke=C_ORANGE_DARK, size=12.6, sub_size=10.0,
     )
 
-    # Concat operator feeding fc_in
-    svg.arrow([(cx, 1704), (cx, 1670)], color_key="orange", width=2.2)
+    # Concat operator feeding Norm+Concat
+    svg.arrow([(cx, 1706), (cx, 1677)], color_key="orange", width=2.2)
     svg.circle_op(cx, 1724, 18, "concat", fill=C_ORANGE_DARK, stroke="#92400E")
 
-    # Left branch into Concat: Feature source selector (g_t at Step 1 vs a_{s-1} at Step 2..K)
+    # Left branch into Concat: Feature source selector (g_t at Step 1 vs pre-norm a_{s-1} at Step 2..K)
     svg.box(
         1556, 1784, 412, 66,
-        "Step 1: g_t  |  Step 2..K: a_{s−1}",
-        sublabel="首步取目标融合特征 g；后续步无目标特征，自反馈 a_{s−1}",
-        fill=C_ROSE_LIGHT, text_color=C_ROSE_DARK, stroke=C_ROSE_DARK, stroke_width=1.8, size=12.0, sub_size=9.8,
+        "Step 1: g_t  |  Step 2..K: pre-norm a_{s−1}",
+        sublabel="首步取目标融合特征 g；后续步反馈 final_norm 前的 a_{s−1}",
+        fill=C_ROSE_LIGHT, text_color=C_ROSE_DARK, stroke=C_ROSE_DARK, stroke_width=1.8, size=11.8, sub_size=9.8,
     )
     svg.arrow([(1556, 1750), (1556, 1724), (1780, 1724)], color_key="rose", width=2.2)
 
@@ -1064,9 +1071,8 @@ def draw_center_spine(svg: SVGBuilder) -> None:
     )
     svg.arrow([(2044, 1750), (2044, 1724), (1820, 1724)], color_key="blue", width=2.2)
 
-    # Clean autoregressive feedback loop arrows tapped straight off spine!
-    # Left gutter (x=1326): a_s -> Step 2..K feature box
-    svg.arrow([(cx, 1202), (1326, 1202), (1326, 1784), (1348, 1784)], color_key="rose", width=2.2, dash="7,4")
+    # Clean autoregressive feedback loop arrows tapped strictly BEFORE final_norm (y=1240)!
+    svg.arrow([(cx, 1240), (1326, 1240), (1326, 1784), (1348, 1784)], color_key="rose", width=2.2, dash="7,4")
     svg.badge(1326, 1480, "a_s", fill=C_ROSE_DARK, w=40, h=22, size=10.5)
 
     # Right gutter (x=2274): target_id -> Frozen embed_tokens
@@ -1077,15 +1083,16 @@ def draw_center_spine(svg: SVGBuilder) -> None:
     # STAGE 0: Target Multi-Layer Feature Extraction & Fusion (y=1872..2472)
     # =========================================================================
     svg.rect(1306, 1872, 988, 600, fill=C_BLUE_LIGHT, stroke=C_BLUE_DARK, stroke_width=2.0, rx=12)
-    svg.text(1326, 1896, "STAGE 0 · 目标模型多层隐藏特征抽取与融合 (Prefill / 上一轮 Verify 产出)", size=14.4, weight="700", fill=C_BLUE_DARK, anchor="start")
+    # Place Stage 0 heading cleanly at bottom-inside or centered right between the two vertical arrows!
+    svg.text(1800, 1894, "STAGE 0 · 目标多层特征抽取与融合", size=13.8, weight="700", fill=C_BLUE_DARK, anchor="middle")
 
-    # Arrow from fc_fuse up into Step 1 g_t
-    svg.arrow([(1556, 1938), (1556, 1819)], color_key="indigo", width=2.4)
-    svg.text(1572, 1852, "g [T_acc, d] BF16", size=10.8, mono=True, weight="700", fill=C_INDIGO_DARK, anchor="start")
+    # Arrow from fc_fuse up into Step 1 g_t (x=1556 clears centered heading x=1650..1950!)
+    svg.arrow([(1556, 1940), (1556, 1819)], color_key="indigo", width=2.4)
+    svg.text(1570, 1852, "g [T_acc, d] BF16", size=10.6, mono=True, weight="700", fill=C_INDIGO_DARK, anchor="start")
 
-    # Arrow from Target LM-Head anchor up into Step 1 embed_tokens
+    # Arrow from Target LM-Head anchor up into Step 1 embed_tokens (x=2044 clears heading!)
     svg.arrow([(2044, 2046), (2044, 1819)], color_key="blue", width=2.4)
-    svg.text(2060, 1852, "anchor token x_0", size=10.8, mono=True, weight="700", fill=C_BLUE_DARK, anchor="start")
+    svg.text(2058, 1852, "anchor token x_0", size=10.6, mono=True, weight="700", fill=C_BLUE_DARK, anchor="start")
 
     # Left side of Stage 0: fc_fuse
     svg.trap(
@@ -1159,14 +1166,16 @@ def draw_right_column(svg: SVGBuilder) -> None:
     svg.rect(2396, 354, 584, 462, fill=C_VIOLET_LIGHT, stroke=C_VIOLET_DARK, stroke_width=1.5, rx=10)
     svg.text(2414, 376, "A. 动态展开与全局 Top-N 剪枝 (绿色=选中前 N 节点, 灰色=剪除)", size=12.6, weight="700", fill=C_VIOLET_DARK, anchor="start")
 
-    # Root node (Depth 0)
-    svg.box(2688, 430, 148, 42, 'Root: "I" (x_0)', sublabel="score = 0.00", fill=C_BLUE_DARK, stroke="#1E3A8A", size=11.6, sub_size=9.4)
+    # Root node (Depth 0) — normalized valid sibling probabilities (every sibling group sums <= 1.0!)
+    # Top-7 kept nodes: I(0.00), do(-0.51), it(-1.11), help(-1.27), ?(-1.62), this(-1.71), you(-1.87)
+    # Pruned nodes: ?<-this(-2.63), see(-2.66), now(-2.72), today(-2.92), him(-2.99)
+    svg.box(2688, 430, 148, 42, 'Root: "I" (x_0)', sublabel="log P̂ = 0.00", fill=C_BLUE_DARK, stroke="#1E3A8A", size=11.6, sub_size=9.4)
 
-    # Depth 1 nodes
+    # Depth 1 nodes (0.60 + 0.28 + 0.07 = 0.95 <= 1.0)
     d1 = [
-        (2524, '"do" (-0.18)', True),
-        (2688, '"help" (-0.92)', True),
-        (2852, '"see" (-2.35)', False),
+        (2524, '"do" (-0.51)', True),
+        (2688, '"help" (-1.27)', True),
+        (2852, '"see" (-2.66)', False),
     ]
     for nx, lbl, keep in d1:
         svg.arrow([(2688, 452), (nx, 502)], color_key="violet" if keep else "gray", width=1.9 if keep else 1.3, dash=None if keep else "4,3")
@@ -1178,12 +1187,12 @@ def draw_right_column(svg: SVGBuilder) -> None:
             size=11.0,
         )
 
-    # Depth 2 nodes
+    # Depth 2 nodes (under do: 0.55+0.30=0.85; under help: 0.55+0.18=0.73)
     d2 = [
-        (2464, '"it" (-0.36)', 2524, True),
-        (2606, '"this" (-0.79)', 2524, True),
-        (2748, '"you" (-1.18)', 2688, True),
-        (2890, '"him" (-2.60)', 2688, False),
+        (2464, '"it" (-1.11)', 2524, True),
+        (2606, '"this" (-1.71)', 2524, True),
+        (2748, '"you" (-1.87)', 2688, True),
+        (2890, '"him" (-2.99)', 2688, False),
     ]
     for nx, lbl, px, keep in d2:
         svg.arrow([(px, 544), (nx, 602)], color_key="violet" if keep else "gray", width=1.9 if keep else 1.3, dash=None if keep else "4,3")
@@ -1195,12 +1204,12 @@ def draw_right_column(svg: SVGBuilder) -> None:
             size=10.6,
         )
 
-    # Depth 3 nodes
+    # Depth 3 nodes (under it: 0.60+0.20=0.80 -> ? kept, now pruned; under this: 0.40; under you: 0.35)
     d3 = [
-        (2464, '"?" (-0.54)', 2464, True),
-        (2606, '"now" (-1.05)', 2464, True),
-        (2748, '"?" (-1.42)', 2606, True),
-        (2890, '"today" (-2.9)', 2748, False),
+        (2464, '"?" (-1.62)', 2464, True),
+        (2606, '"now" (-2.72)', 2464, False),
+        (2748, '"?" (-2.63)', 2606, False),
+        (2890, '"today" (-2.92)', 2748, False),
     ]
     for nx, lbl, px, keep in d3:
         svg.arrow([(px, 644), (nx, 702)], color_key="violet" if keep else "gray", width=1.9 if keep else 1.3, dash=None if keep else "4,3")
@@ -1212,46 +1221,46 @@ def draw_right_column(svg: SVGBuilder) -> None:
             size=10.6,
         )
 
-    svg.text(2688, 788, "路径得分: log P̂(u) = ∑ log p̂(token | ancestors) ≤ 0 → 自动前缀闭合!", size=11.4, weight="700", fill=C_VIOLET_DARK)
+    svg.text(2688, 788, "保留 Top-7 节点: ∑ exp(log p̂_sibling) ≤ 1，且父分 ≥ 子分 (前缀闭合)", size=11.2, weight="700", fill=C_VIOLET_DARK)
 
-    # Right half: Tree Attention Mask & Position IDs Matrix (x=3002..3524, y=354..814)
+    # Right half: Exact 7x8 Tree Attention Mask matching ALL 7 retained nodes in Panel A!
     svg.rect(3002, 354, 522, 462, fill="#FFFFFF", stroke=C_VIOLET_DARK, stroke_width=1.5, rx=10)
-    svg.text(3020, 376, "B. 扁平化 N 行 + Tree Attention Mask", size=12.8, weight="700", fill=C_VIOLET_DARK, anchor="start")
+    svg.text(3020, 376, "B. 扁平化 N=7 行 + 精确 Tree Attention Mask", size=12.6, weight="700", fill=C_VIOLET_DARK, anchor="start")
 
-    # Draw 7x7 tree attention mask grid (Prefix + 6 kept nodes: 0=I, 1=do, 2=help, 3=it, 4=this, 5=you, 6=?)
-    nodes_short = ["Ctx", "I(0)", "do(1)", "hlp(2)", "it(3)", "ths(4)", "?(6)"]
-    # Ancestor matrix for [Ctx, I, do, help, it(->do), this(->do), ?(->it->do)]
+    nodes_short = ["Ctx", "I(0)", "do(1)", "hlp(2)", "it(3)", "ths(4)", "you(5)", "?(6)"]
+    # Exact ancestor matrix for ALL 7 retained nodes: [0=I, 1=do->I, 2=help->I, 3=it->do, 4=this->do, 5=you->help, 6=?->it]
     mask_rows = [
-        [1, 1, 0, 0, 0, 0, 0],  # I
-        [1, 1, 1, 0, 0, 0, 0],  # do
-        [1, 1, 0, 1, 0, 0, 0],  # help (cannot see do!)
-        [1, 1, 1, 0, 1, 0, 0],  # it (sees I, do, it)
-        [1, 1, 1, 0, 0, 1, 0],  # this (cannot see it!)
-        [1, 1, 1, 0, 1, 0, 1],  # ? (sees I, do, it, ?)
+        [1, 1, 0, 0, 0, 0, 0, 0],  # I(0)
+        [1, 1, 1, 0, 0, 0, 0, 0],  # do(1)
+        [1, 1, 0, 1, 0, 0, 0, 0],  # help(2)
+        [1, 1, 1, 0, 1, 0, 0, 0],  # it(3)
+        [1, 1, 1, 0, 0, 1, 0, 0],  # this(4)
+        [1, 1, 0, 1, 0, 0, 1, 0],  # you(5) -> sees I, help, you!
+        [1, 1, 1, 0, 1, 0, 0, 1],  # ?(6)   -> sees I, do, it, ?
     ]
-    gx0, gy0 = 3118, 434
-    cell = 44
+    gx0, gy0 = 3098, 430
+    cell = 40
     for c, hdr in enumerate(nodes_short):
-        svg.text(gx0 + c * cell + cell / 2, gy0 - 16, hdr, size=10.0, weight="700", fill=C_MUTED, mono=True)
-    row_lbls = ["I(0)", "do(1)", "hlp(2)", "it(3)", "ths(4)", "?(6)"]
-    depths = ["p+0", "p+1", "p+1", "p+2", "p+2", "p+3"]
+        svg.text(gx0 + c * cell + cell / 2, gy0 - 15, hdr, size=9.4, weight="700", fill=C_MUTED, mono=True)
+    row_lbls = ["I(0)", "do(1)", "hlp(2)", "it(3)", "ths(4)", "you(5)", "?(6)"]
+    depths = ["p+0", "p+1", "p+1", "p+2", "p+2", "p+2", "p+3"]
     for r, (rl, dp) in enumerate(zip(row_lbls, depths)):
-        svg.text(gx0 - 10, gy0 + r * cell + cell / 2, rl, size=10.4, weight="700", fill=C_INK, anchor="end", mono=True)
+        svg.text(gx0 - 8, gy0 + r * cell + cell / 2, rl, size=9.8, weight="700", fill=C_INK, anchor="end", mono=True)
         for c, val in enumerate(mask_rows[r]):
             fl = C_BLUE if (c == 0) else (C_VIOLET if val else "#F1F5F9")
-            svg.rect(gx0 + c * cell + 2, gy0 + r * cell + 2, cell - 4, cell - 4, fill=fl, stroke="#CBD5E1", stroke_width=1.0, rx=5)
-            svg.text(gx0 + c * cell + cell / 2, gy0 + r * cell + cell / 2, "1" if val else "0", size=11.0, weight="700", fill="#FFFFFF" if val else "#94A3B8", mono=True)
-        svg.text(gx0 + 7 * cell + 26, gy0 + r * cell + cell / 2, dp, size=10.6, weight="700", fill=C_ORANGE_DARK, mono=True)
-    svg.text(gx0 + 7 * cell + 26, gy0 - 16, "pos", size=10.2, weight="700", fill=C_ORANGE_DARK, mono=True)
+            svg.rect(gx0 + c * cell + 2, gy0 + r * cell + 2, cell - 4, cell - 4, fill=fl, stroke="#CBD5E1", stroke_width=1.0, rx=4)
+            svg.text(gx0 + c * cell + cell / 2, gy0 + r * cell + cell / 2, "1" if val else "0", size=10.4, weight="700", fill="#FFFFFF" if val else "#94A3B8", mono=True)
+        svg.text(gx0 + 8 * cell + 24, gy0 + r * cell + cell / 2, dp, size=10.0, weight="700", fill=C_ORANGE_DARK, mono=True)
+    svg.text(gx0 + 8 * cell + 24, gy0 - 15, "pos", size=9.8, weight="700", fill=C_ORANGE_DARK, mono=True)
 
     svg.text_lines(
-        3020, 718,
+        3020, 728,
         [
+            "• 7×8 掩码与左图 7 个绿色保留节点 1-to-1 完全对齐",
             "• 每节点仅见 Prefix KV + 自身祖先链，旁支兄弟互不可见",
             "• 同层不同分支共享同一深度 RoPE 位置 (pos = p + depth)",
-            "• 单次目标前向即可同时等价验证树内所有根到叶路径",
         ],
-        size=11.3, line_h=24.0, fill=C_INK,
+        size=11.2, line_h=24.0, fill=C_INK,
     )
 
     # Bottom explanation strip of R1 (y=834..1038)
@@ -1282,46 +1291,46 @@ def draw_right_column(svg: SVGBuilder) -> None:
     svg.rect(2396, 1134, 558, 340, fill=C_TEAL_LIGHT, stroke=C_TEAL_DARK, stroke_width=1.5, rx=10)
     svg.text(2414, 1156, "A. 贪婪解码验证 (Greedy · T = 0)", size=13.4, weight="700", fill=C_TEAL_DARK, anchor="start")
 
-    svg.box(2675, 1214, 512, 54, "匹配条件: x̂_i == argmax p_target(· | x_{<t}, anc(i))", sublabel="从树根向下游走: 每层选择命中目标 argmax 的唯一子节点", fill=C_TEAL, stroke=C_TEAL_DARK, size=11.8, sub_size=9.8)
+    svg.box(2675, 1214, 512, 54, "匹配条件: x̂_i == argmax p_target(· | x_{<t}, anc(i))", sublabel="从树根向下核对全部保留子节点: 命中唯一 argmax 即下潜", fill=C_TEAL, stroke=C_TEAL_DARK, size=11.8, sub_size=9.8)
     svg.text_lines(
         2414, 1258,
         [
-            "• 步 0 (Root I): Target 输出 argmax = 'do' → 命中子节点 do(1) ✅",
-            "• 步 1 (do):    Target 输出 argmax = 'it' → 命中子节点 it(3) ✅",
-            "• 步 2 (it):    Target 输出 argmax = 'now' ≠ '?' → 终止于 it(3)!",
-            "• Bonus Token: 直接收下 it(3) 行已算好的目标 argmax = 'now'!",
-            "• 本轮接受: [do, it, now] 共 τ = 3 词 (范围 τ ∈ [1, K+1])。",
-            "• 无损性: 输出与纯 AR 贪婪解码一致 (仅浮点归约序 near-tie 抖动)。",
+            "• 步 0 (Root I): Target argmax = 'do' → 命中保留子节点 do(1) ✅",
+            "• 步 1 (do):    Target argmax = 'it' → 命中保留子节点 it(3) ✅",
+            "• 步 2 (it):    Target argmax = 'now' (仅保留 '?'，'now' 已被剪枝) → 终止!",
+            "• Bonus 词: 直接收下 it(3) 行已算好的目标 argmax = 'now'!",
+            "• 本轮产出: [do, it, now] 共 τ = m+1 = 3 词 (m=2 匹配草稿 + 1 目标词)",
+            "• 无损性: 输出与纯 AR 贪婪一致 (仅浮点归约序 near-tie 抖动)。",
         ],
-        size=11.4, line_h=25.0, fill=C_INK, mono=False,
+        size=11.2, line_h=25.0, fill=C_INK, mono=False,
     )
 
-    # Top-Right: Stochastic Speculative Sampling Box (x=2974..3524, y=1134..1474)
+    # Top-Right: Exact Stochastic Verification for Deterministic Top-k Trees!
     svg.rect(2974, 1134, 550, 340, fill=C_EMERALD_LIGHT, stroke=C_EMERALD_DARK, stroke_width=1.5, rx=10)
-    svg.text(2992, 1156, "B. 随机采样验证 (Stochastic · T > 0)", size=13.4, weight="700", fill="#065F46", anchor="start")
+    svg.text(2992, 1156, "B. 随机采样验证 (Stochastic · T > 0 · 确定性树精确验真)", size=13.0, weight="700", fill="#065F46", anchor="start")
 
-    svg.box(3249, 1214, 504, 54, "逐子节点拒绝采样: accept prob = min(1, p / p̂)", sublabel="若子节点全拒绝 → 从残差分布 norm(max(0, p − p̂)) 采样纠错词", fill=C_EMERALD_DARK, stroke="#065F46", size=11.6, sub_size=9.8)
+    svg.box(3249, 1214, 504, 54, "确定性 Top-k 树精确法则 (SafeAILab 参考实现 · 无偏!)", sublabel="逐枚举子节点 x: 以 p(x) 接受; 拒绝则置 p(x)=0 并重归一化 p", fill=C_EMERALD_DARK, stroke="#065F46", size=11.4, sub_size=9.6)
     svg.text_lines(
         2992, 1258,
         [
-            "• 设目标分布 p(·) 与草稿分布 p̂(·)，沿根到叶逐层验证子节点:",
-            "  1) 抽 u ~ Uniform(0,1)，若 u ≤ p(x̂)/p̂(x̂) → 接受并下潜",
-            "  2) 否则更新残差目标分布 p ← norm(max(0, p − p̂)) 试下个兄弟",
-            "• 若当前层所有候选兄弟均被拒，则直接从最终残差分布采样 1 词",
-            "• 数学严格无损: 边际采样分布精确等于 Target 原生采样分布 p(·)",
-            "• 同样保底接受 ≥ 1 个 token，绝不白跑目标前向。",
+            "• 关键区别: Top-k 树节点是确定性枚举而非从 p̂ 随机采样，不能用 min(1, p/p̂)!",
+            "• 精确逐子验真 (等价于从 p 采样: 命中子节点则下潜，否则直接输出并停):",
+            "  1) 抽 u ~ U(0,1)，若 u ≤ p(x) → 接受该子节点并下潜",
+            "  2) 否则令 p(x) ← 0 并重归一化 p ← p / ∑ p，继续核对下个兄弟",
+            "• 若所有保留子节点均被拒，则从剩余归一化 p 采样 1 词并终止",
+            "• 严格保分布 (数学等价于 Target 原生采样 p)，且保底产出 ≥ 1 词。",
         ],
-        size=11.3, line_h=25.0, fill=C_INK,
+        size=11.1, line_h=25.0, fill=C_INK,
     )
 
     # Bottom: KV Cache Commit & Feature Extraction Step (y=1496..1794)
     svg.rect(2396, 1496, 1128, 298, fill="#FFFFFF", stroke=C_BLUE_DARK, stroke_width=1.6, rx=10)
-    svg.text(2416, 1518, "C. 验证后状态提交 (Target KV Commit · Draft KV 同步 · 新一轮 [l, m, h] 提取)", size=13.4, weight="700", fill=C_BLUE_DARK, anchor="start")
+    svg.text(2416, 1518, "C. 验证后状态提交 (区分产出序列 τ = m+1 与提交的 KV 输入行: 锚点 + m 个匹配草稿)", size=13.2, weight="700", fill=C_BLUE_DARK, anchor="start")
 
     steps_c = [
-        (2582, "1. 压缩回写 Target KV", "仅保留树中被接受的 τ 节点\n将对应 KV 槽紧致拷贝至逻辑尾部\n其余 N−τ 节点原地丢弃", C_RED_LIGHT, C_RED_DARK),
-        (2960, "2. 抽取新 [l, m, h] 特征", "提取被接受路径对应的 3 层隐状态\n经 fc_fuse → 得到新 g_{t..t+τ−1}\n供下轮 Step 1 直接拼接", C_INDIGO_LIGHT, C_INDIGO_DARK),
-        (3338, "3. 重置/截断 Draft KV", "回滚 Draft KV 至上次已接受尾部\n下轮 Step 1 批量补齐新确认前缀\n再进入新一轮 K 步串行展开", C_ORANGE_LIGHT, "#92400E"),
+        (2582, "1. 紧致提交 Target KV", "提交本轮输入中的 (锚点 + m 匹配草稿)\n共 m+1 个已计算 KV 槽至逻辑尾部\n新 Bonus 词作下轮锚点 (尚无 KV 行)", C_RED_LIGHT, C_RED_DARK),
+        (2960, "2. 抽取新 [l, m, h] 特征", "提取上述 m+1 个已验证位置的 3 层态\n经 fc_fuse → 得到新 g 序列\n供下轮 Step 1 与新锚点拼接", C_INDIGO_LIGHT, C_INDIGO_DARK),
+        (3338, "3. 同步 Draft KV 状态", "将 Draft KV 截断至上次已确认尾部\n下轮 Step 1 补齐新确认前缀的 KV\n再进入新一轮 K 步串行展开", C_ORANGE_LIGHT, "#92400E"),
     ]
     for i, (cx_c, ttl, body, bg, fg) in enumerate(steps_c):
         svg.rect(cx_c - 166, 1546, 332, 224, fill=bg, stroke=fg, stroke_width=1.5, rx=10)
@@ -1368,18 +1377,18 @@ def draw_right_column(svg: SVGBuilder) -> None:
     left_notes = [
         "1. 多层特征融合 (fc_fuse: 3d → d):",
         "   抽目标模型浅/中/深三层 [l, m, h] 融合为 g，取代单一顶层特征。",
-        "2. 特征+移位词嵌入自回归 + TTT:",
-        "   Step 1 用 g ⊕ e_anchor；Step 2..K 用自生成 a_{s−1} ⊕ e_{x̂}。",
+        "2. 2d→QKV + pre-norm 自反馈 + TTT:",
+        "   Step 1 用 g ⊕ e_anchor；后续用 final_norm 前的 a_{s−1} ⊕ e_{x̂}。",
         "3. 去掉特征回归损失 (No L_reg):",
-        "   训练仅用多步模拟 KL 蒸馏，随语料规模持续 Scaling。",
+        "   将 Target logits 投至 V_draft 重归一化后算多步 KL，持续 Scaling。",
     ]
     right_notes = [
-        "4. 词表裁剪 + d2t 偏移表 (128 KB):",
-        "   V_draft (32K) 替代全词表 LM-Head，串行草稿访存降 4×–6×。",
-        "5. 上下文感知动态树 (Top-N Prefix-Closed):",
-        "   按 ∑ log p̂ 剪枝 + Tree Attention Mask 单次精确验证。",
+        "4. 词表裁剪 + d2t 偏移表 (INT64 ~256 KB):",
+        "   V_draft (32K) 替代全词表 LM-Head，单步权重字节比缩小 ~2.6×。",
+        "5. 上下文感知动态树 (确定性树精确验真):",
+        "   Greedy 沿 argmax 走，Sampling 以 p(x) 逐子验真并重归一化。",
         "6. 与并行草稿器 (DFlash2 / DSpark) 对比:",
-        "   EAGLE-3 胜在串行精准条件建模；DFlash2/DSpark 胜在 O(1) 并行起草。",
+        "   EAGLE-3 胜在串行精准条件建模；DFlash2/DSpark 胜在 1-Pass 骨干。",
     ]
     svg.text_lines(2420, 2224, left_notes, size=12.0, line_h=34.0, fill="#F8FAFC")
     svg.text_lines(2978, 2224, right_notes, size=12.0, line_h=34.0, fill="#F8FAFC")
@@ -1406,6 +1415,22 @@ def build_svg() -> str:
     return svg.render()
 
 
+def find_chrome() -> str:
+    env_bin = os.environ.get("CHROME_BIN")
+    if env_bin and Path(env_bin).exists():
+        return env_bin
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    mac_bundle = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    if Path(mac_bundle).exists():
+        return mac_bundle
+    raise FileNotFoundError(
+        "Google Chrome / Chromium not found. Install Chrome or set CHROME_BIN=/path/to/chrome."
+    )
+
+
 def render_outputs(out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     svg_path = out_dir / "eagle3_inference_architecture.svg"
@@ -1413,30 +1438,40 @@ def render_outputs(out_dir: Path) -> None:
     jpg_path = out_dir / "eagle3_inference_architecture.jpg"
 
     svg_content = build_svg()
-    svg_path.write_text(svg_content, encoding="utf-8")
+    chrome = find_chrome()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_svg = Path(tmpdir) / svg_path.name
+        tmp_png = Path(tmpdir) / png_path.name
+        tmp_jpg = Path(tmpdir) / jpg_path.name
+        tmp_svg.write_text(svg_content, encoding="utf-8")
+
+        cmd = [
+            chrome,
+            "--headless=new",
+            "--disable-gpu",
+            "--hide-scrollbars",
+            "--force-device-scale-factor=2",
+            f"--window-size={W},{H}",
+            f"--screenshot={tmp_png}",
+            f"file://{tmp_svg.resolve()}",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0 or not tmp_png.exists() or tmp_png.stat().st_size == 0:
+            raise RuntimeError(f"Chrome screenshot failed:\n{res.stderr}")
+
+        from PIL import Image
+
+        Image.MAX_IMAGE_PIXELS = None
+        im = Image.open(tmp_png).convert("RGB")
+        im.save(tmp_jpg, "JPEG", quality=95, subsampling=0)
+
+        shutil.move(str(tmp_svg), str(svg_path))
+        shutil.move(str(tmp_png), str(png_path))
+        shutil.move(str(tmp_jpg), str(jpg_path))
+
     print(f"Wrote SVG: {svg_path} ({svg_path.stat().st_size:,} bytes)")
-
-    chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-    cmd = [
-        chrome,
-        "--headless=new",
-        "--disable-gpu",
-        "--hide-scrollbars",
-        "--force-device-scale-factor=2",
-        f"--window-size={W},{H}",
-        f"--screenshot={png_path}",
-        f"file://{svg_path.resolve()}",
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0 or not png_path.exists():
-        raise RuntimeError(f"Chrome screenshot failed:\n{res.stderr}")
     print(f"Wrote PNG: {png_path} ({png_path.stat().st_size:,} bytes)")
-
-    from PIL import Image
-
-    Image.MAX_IMAGE_PIXELS = None
-    im = Image.open(png_path).convert("RGB")
-    im.save(jpg_path, "JPEG", quality=95, subsampling=0)
     print(f"Wrote JPG: {jpg_path} ({jpg_path.stat().st_size:,} bytes, {im.size[0]}x{im.size[1]})")
 
 

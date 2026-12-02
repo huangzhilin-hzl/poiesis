@@ -12,7 +12,10 @@ Style modeled after the Inkling-2-Mini / DeepSeek-V4.1-Flash architecture diagra
 from __future__ import annotations
 
 import html
+import os
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
@@ -533,17 +536,17 @@ def draw_header_and_timeline(svg: SVGBuilder) -> None:
         fill=C_EMERALD_DARK, stroke="#065F46", size=12.5, sub_size=9.8,
     )
     svg.draw_bracket(1108, 1748, "Stage 2 · Sequential Transition Stage (T_seq ≪ T_par)", "#065F46", sy + 48)
-    svg.badge(1428, sy + 128, "消除跨模态碰撞 ('of'→'course') · SpecPilot 可展开成条件词格树", fill=C_EMERALD_LIGHT, text_color="#065F46", stroke=C_EMERALD_DARK, w=410, h=20, size=10.0)
+    svg.badge(1428, sy + 128, "消除多模式续写拼词冲突 ('of'→'course') · 可展条件词格树", fill=C_EMERALD_LIGHT, text_color="#065F46", stroke=C_EMERALD_DARK, w=410, h=20, size=10.0)
     svg.arrow([(1748, cy), (1802, cy)], color_key="emerald", width=2.2)
 
     svg.box(
         2116, cy, 624, bh,
-        "Stage 3 · Hardware-Aware Prefix / Batch Scheduler",
-        sublabel="结合校准生存率 A_k = ∏ĉ_j 与引擎负载 T_verify(M) → 高并发时剪除低置信尾词 H，留 E F G",
-        fill=C_VIOLET, stroke=C_VIOLET_DARK, size=12.4, sub_size=9.8,
+        "Stage 3 · Hardware-Aware Causal Batch Scheduler (Alg. 1)",
+        sublabel="跨请求按 A_{r,k} 排序 + 总行数 M_total 画像 + 遇首次无增益即停 (防选择偏差)",
+        fill=C_VIOLET, stroke=C_VIOLET_DARK, size=12.2, sub_size=9.6,
     )
-    svg.draw_bracket(1804, 2428, "Stage 3 · Confidence-Scheduled Pruning", C_VIOLET_DARK, sy + 48)
-    svg.badge(2116, sy + 128, "避免高并发 Batch 算力浪费在必拒尾词上", fill=C_VIOLET_LIGHT, text_color=C_VIOLET_DARK, stroke=C_VIOLET_DARK, w=292, h=20, size=10.2)
+    svg.draw_bracket(1804, 2428, "Stage 3 · Causal Confidence-Scheduled Pruning", C_VIOLET_DARK, sy + 48)
+    svg.badge(2116, sy + 128, "因果早停保分布无损 · 避免高并发算力浪费在必拒尾词", fill=C_VIOLET_LIGHT, text_color=C_VIOLET_DARK, stroke=C_VIOLET_DARK, w=346, h=20, size=10.0)
     svg.arrow([(2428, cy), (2482, cy)], color_key="violet", width=2.2)
 
     svg.box(
@@ -591,12 +594,12 @@ def draw_left_column(svg: SVGBuilder) -> None:
         subtitle="Eq. (1)/(5): 将 |V|×|V| 二元语法转移表低秩分解为 W₁ · W₂",
     )
 
-    # Formula banner
+    # Formula banner — exact column indexing W2[:, y] for W2 ∈ ℝ^{r×V}!
     svg.box(
         640, 378, 1124, 62,
-        "ℓ_k(y) = U_k(y) + B(x_{k−1}, y) = U_k(y) + ⟨ W₁[x_{k−1}],  W₂[y] ⟩     (B = W₁ W₂,  W₁ ∈ ℝ^{V×r},  W₂ ∈ ℝ^{r×V})",
-        sublabel="U_k(y) = 骨干并行基础分 (全局语境)  |  W₁[x_{k−1}] ∈ ℝ^{256} 查表取出前词左邻特征  |  r = 256 使存储与串行向量乘极小!",
-        fill=C_EMERALD_DARK, stroke="#065F46", size=13.0, sub_size=10.4,
+        "ℓ_k(y) = U_k(y) + B(x_{k−1}, y) = U_k(y) + ⟨ W₁[x_{k−1}],  W₂[:, y] ⟩     (B = W₁ W₂,  W₁ ∈ ℝ^{V×r},  W₂ ∈ ℝ^{r×V})",
+        sublabel="U_k(y) = 骨干并行基础分 (全局语境)  |  W₁[x_{k−1}] ∈ ℝ^{256} 查表前词特征 · 与 W₂ 第 y 列做点积 (r = 256)",
+        fill=C_EMERALD_DARK, stroke="#065F46", size=12.8, sub_size=10.4,
     )
 
     # Compute flow diagram (y=428..690)
@@ -623,10 +626,10 @@ def draw_left_column(svg: SVGBuilder) -> None:
 
     # Bottom concrete example: "of course" vs "no problem" (y=704..968)
     svg.rect(76, 704, 1128, 264, fill="#FFFFFF", stroke=C_EMERALD_DARK, stroke_width=1.5, rx=10)
-    svg.text(96, 726, '直观数值示例: Markov Head 如何一键化解 "of course" vs. "no problem" 跨模态碰撞', size=13.4, weight="700", fill="#065F46", anchor="start")
+    svg.text(96, 726, '直观数值示例: Markov Head 如何化解 "of course" vs. "no problem" 多模式续写拼词冲突 (示意数值)', size=13.0, weight="700", fill="#065F46", anchor="start")
 
-    # Table showing before/after Markov bias
-    hdrs = ["位置 2 候选词 y", "骨干基础分 U₂(y)", 'Markov 偏置 ⟨W₁["of"], W₂[y]⟩', "修正后总分 ℓ₂(y)", "结果"]
+    # Table showing before/after Markov bias (column index W2[:, y])
+    hdrs = ["位置 2 候选词 y", "骨干基础分 U₂(y)", 'Markov 偏置 ⟨W₁["of"], W₂[:,y]⟩', "修正后总分 ℓ₂(y)", "结果"]
     ex_rows = [
         ('"problem"', "6.10 (独立第 1 ❌)", "−3.45 (强抑制: 'of' 后极少接 'problem')", "2.65", "被压制淘汰"),
         ('"course"', "5.95 (独立第 2)", "+2.80 (强提分: 'of course' 强共现)", "8.75", "稳居第 1 ✅"),
@@ -740,7 +743,7 @@ def draw_left_column(svg: SVGBuilder) -> None:
     svg.rect(648, 1818, 556, 358, fill=C_EMERALD_LIGHT, stroke=C_EMERALD_DARK, stroke_width=1.6, rx=10)
     svg.text(666, 1840, "正确建树: DSpark 条件词格 (按父节点代入公式 1)", size=12.8, weight="700", fill="#065F46", anchor="start")
 
-    svg.box(926, 1906, 496, 52, "边得分: ℓ_s(y | parent) = base_s(y) + ⟨W₁[parent], W₂[y]⟩", sublabel="对每个入选父节点分别代入公式 (1) → 形成与 DFlash2 同构的条件词格!", fill=C_EMERALD_DARK, stroke="#065F46", size=11.6, sub_size=9.6)
+    svg.box(926, 1906, 496, 52, "边得分: ℓ_s(y | parent) = base_s(y) + ⟨W₁[parent], W₂[:, y]⟩", sublabel="对每个入选父节点分别代入公式 (1) → 形成与 DFlash2 同构的条件词格!", fill=C_EMERALD_DARK, stroke="#065F46", size=11.4, sub_size=9.6)
     svg.box(926, 1986, 130, 34, "Root: x₀", fill=C_BLUE_DARK, size=10.8)
     svg.arrow([(926, 2004), (814, 2042)], color_key="emerald")
     svg.arrow([(926, 2004), (1038, 2042)], color_key="emerald")
@@ -759,11 +762,11 @@ def draw_left_column(svg: SVGBuilder) -> None:
         [
             "1. 条件建树 vs. 无条件建树 (接受率差 2 倍!): 忽略 Markov 前词条件建出的树，每步接受的 token 数只有利用该条件建树的一半!",
             "2. 统一词格抽象 (与 DFlash2 共享 Best-First 建树器): 按父节点代入公式 (1) 后取 log_softmax，DSpark 词格可直接复用 DFlash2 的",
-            "   最优优先宽树构建器，在 Qwen3.8-27B 单请求上实现相对原版 Stock DSpark 2.38× 加速 (批处理 FP8 下实现 1.94× 加速)。",
+            "   最优优先宽树构建器；叠加 W12 + TLV 构成 SpecPilot 完整系统后，相对 Stock DSpark 单请求加速 2.38× (批处理 FP8 1.94×)。",
             "3. 高并发共享节点预算 (Shared Node Budget, §6.5): 批处理时不给每条请求硬分等大草稿树，而是按条件路径概率跨请求共享总节点预算，",
             "   把验证算力倾斜给高置信度请求——相比等大单请求树多接受 6%–14% tokens，与 DSpark 置信调度思想殊途同归!",
         ],
-        size=11.6, line_h=34.0, fill=C_INK,
+        size=11.5, line_h=34.0, fill=C_INK,
     )
 
 
@@ -785,15 +788,15 @@ def draw_center_spine(svg: SVGBuilder) -> None:
 
     svg.box(
         cx, 434, 880, 58,
-        "Accept Verified Prefix (τ ∈ [1, m*+1]) + Bonus / Corrected Token G*",
-        sublabel="仅验证调度器放行的高期望收益前缀 (或共享预算树) → 高并发下吞吐与单用户 TPOT 同步飙升 (60%–85%)",
-        fill=C_EMERALD_DARK, stroke="#065F46", size=12.8, sub_size=10.2,
+        "Emit τ = m_acc+1 ∈ [1, m*+1] Tokens (m_acc 匹配草稿 + 1 目标纠错/Bonus 词 G*)",
+        sublabel="仅验证因果调度器放行的前缀 → 匹配聚合吞吐下，单用户生成速度较 MTP-1 提升 60%–85% (TPOT 显著降低!)",
+        fill=C_EMERALD_DARK, stroke="#065F46", size=12.4, sub_size=10.1,
     )
     svg.arrow([(cx, 494), (cx, 465)], color_key="emerald", width=2.2)
 
     svg.box(
         cx, 534, 880, 72,
-        "Frozen Target LLM (1 Forward Pass · M_total = ∑ (1 + m_i*) Rows)",
+        "Frozen Target LLM (1 Forward Pass · M_total = B_req + ∑_r m_r* Rows)",
         sublabel="同步校验整个 Batch 内各请求的自适应长度前缀，避免必拒尾词挤占 Batch 计算与 KV 带宽",
         fill=C_TEAL, stroke=C_TEAL_DARK, size=13.2, sub_size=10.4,
     )
@@ -802,25 +805,25 @@ def draw_center_spine(svg: SVGBuilder) -> None:
     svg.text(1432, 631, "Target KV Cache", size=11.4, weight="700", fill=C_RED_DARK)
     svg.kv_slots(1632, 631, bar_w=11, bar_h=20, left_n=4, right_n=2, dots_w=22)
 
-    svg.box(2014, 631, 456, 38, "回写已接受路径 KV & 抽取新目标隐藏态 → 下一轮", fill="#ECFDF5", text_color="#065F46", stroke="#059669", size=11.2)
+    svg.box(2014, 631, 456, 38, "提交锚点+m_acc 槽 KV & 隐藏态；G* 作下轮锚点", fill="#ECFDF5", text_color="#065F46", stroke="#059669", size=11.0)
 
     svg.arrow([(cx, 716), (cx, 662)], color_key="teal", width=2.4)
-    svg.text(cx + 18, 688, "scheduled prefix [x_0..x_{m*}] (or shared-budget tree)", size=10.6, mono=True, fill=C_TEAL_DARK, anchor="start")
+    svg.text(cx + 18, 688, "scheduled prefixes {m_r*} (M_total = B_req + ∑ m_r*)", size=10.4, mono=True, fill=C_TEAL_DARK, anchor="start")
 
     # =========================================================================
-    # Stage 3: Hardware-Aware Prefix / Batch Scheduler (y=718..914)
+    # Stage 3: Hardware-Aware Causal Batch Scheduler (Algorithm 1, y=718..914)
     # =========================================================================
     svg.rect(1306, 718, 988, 196, fill=C_VIOLET_LIGHT, stroke=C_VIOLET_DARK, stroke_width=2.0, rx=12)
-    svg.text(1326, 742, "STAGE 3 · 硬件感知前缀调度器 (Hardware-Aware Prefix Scheduler · §3.2.2)", size=14.0, weight="700", fill=C_VIOLET_DARK, anchor="start")
+    svg.text(1326, 742, "STAGE 3 · 硬件感知因果批调度器 (DSpark Algorithm 1 · §3.2.2 & App. A.1)", size=13.8, weight="700", fill=C_VIOLET_DARK, anchor="start")
 
     svg.box(
         cx, 804, 880, 62,
-        "最小化单 Token 延迟:  m* = argmin_m  [ T_draft + T_verify(B_req + m) ] / ( 1 + ∑_{k=1..m} A_k )",
-        sublabel="A_k = ∏_{j=1..k} ĉ_j (校准后累计生存率)  |  T_verify(·) 由目标引擎离线 Profile 拟合 (含 GEMM Tile 阶跃)",
-        fill=C_VIOLET, stroke=C_VIOLET_DARK, size=12.6, sub_size=10.2,
+        "批级吞吐率:  R({m_r}) = ∑_r (1 + ∑_{k=1..m_r} A_{r,k}) / [ T_draft + T_verify(B_req + ∑_r m_r) ]",
+        sublabel="跨请求按 A_{r,k} 排序逐个接纳前缀扩展 · 关键因果早停: 遇首次 R 不增即停 (严禁偷看后续词，防选择偏差!)",
+        fill=C_VIOLET, stroke=C_VIOLET_DARK, size=12.4, sub_size=10.0,
     )
-    svg.box(1556, 876, 420, 44, "轻负载 (BS 小): 保留更长前缀 / 展开条件宽树", fill="#FFFFFF", text_color=C_VIOLET_DARK, stroke=C_VIOLET_DARK, size=11.4)
-    svg.box(2044, 876, 420, 44, "高并发 (BS 大): 果断截断低置信尾词，保护 Batch 吞吐", fill="#FFFFFF", text_color=C_ROSE_DARK, stroke=C_ROSE_DARK, size=11.4)
+    svg.box(1556, 876, 420, 44, "轻负载 (M_total 小): 保留长前缀 / 展开条件宽树", fill="#FFFFFF", text_color=C_VIOLET_DARK, stroke=C_VIOLET_DARK, size=11.4)
+    svg.box(2044, 876, 420, 44, "高并发 (B_req 大): 因果早停截断低置信尾词，保吞吐", fill="#FFFFFF", text_color=C_ROSE_DARK, stroke=C_ROSE_DARK, size=11.4)
 
     svg.arrow([(cx, 964), (cx, 916)], color_key="emerald", width=2.4)
     svg.text(cx + 18, 940, "draft tokens x_{1..γ} + calibrated confidences ĉ_{1..γ}", size=10.6, mono=True, fill="#065F46", anchor="start")
@@ -885,11 +888,11 @@ def draw_center_spine(svg: SVGBuilder) -> None:
     svg.arrow([(1350, 1076), (1326, 1076), (1326, 1320), (1348, 1320)], color_key="emerald", width=2.2, dash="6,4")
     svg.badge(1326, 1198, "x_k", fill="#065F46", w=38, h=22, size=10.4)
 
-    # Bottom strip of Stage 2 showing sequence factorization
+    # Bottom strip of Stage 2 showing exact scalar realized-token factorization
     svg.box(
         cx, 1434, 920, 42,
-        "因果块分解:   P(X | x₀) = ∏_{k=1..γ} softmax( U_k + B_k(x₀, x_{<k}) )   ·   兼得并行骨干速度与自回归连贯性!",
-        fill="#FFFFFF", text_color="#065F46", stroke="#059669", stroke_width=1.5, size=12.0,
+        "因果块分解:   P(X | x₀) = ∏_{k=1..γ} softmax( U_k + B_k(x₀, x_{<k}) )[x_k]   ·   兼得并行骨干速度与自回归连贯性!",
+        fill="#FFFFFF", text_color="#065F46", stroke="#059669", stroke_width=1.5, size=11.8,
     )
 
     svg.arrow([(cx, 1524), (cx, 1476)], color_key="orange", width=2.4)
@@ -911,17 +914,19 @@ def draw_center_spine(svg: SVGBuilder) -> None:
     svg.arrow([(cx, 1682), (cx, 1649)], color_key="orange", width=2.2)
 
     svg.rect(1366, 1684, 868, 224, fill="#FFFFFF", stroke=C_ORANGE_DARK, stroke_width=1.8, rx=10)
-    svg.text(1386, 1706, "L_draft × Parallel Block Layers (DFlash 风格双向块注意力 · 可选 Dense 或稀疏 MoE)", size=13.0, weight="700", fill=C_ORANGE_DARK, anchor="start")
+    svg.text(1386, 1706, "L_draft × Parallel Block Layers (Attention 在前 → Feed-Forward 在后 · DFlash 风格双向块)", size=12.8, weight="700", fill=C_ORANGE_DARK, anchor="start")
 
-    svg.box(1646, 1776, 476, 56, "Context + Bidirectional Block Attention", sublabel="历史 Context KV 全可见 + 块内 γ×γ 全双向交互", fill=C_ORANGE, stroke=C_ORANGE_DARK, size=12.2, sub_size=9.8)
-    svg.box(1646, 1858, 476, 52, "Feed-Forward (Dense SwiGLU 或 稀疏 MoE)", sublabel="1 次前向同时更新全部 γ 个槽位表示 → h_{1..γ} [γ, d]", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.2, sub_size=9.8)
-    svg.arrow([(1646, 1832), (1646, 1806)], color_key="blk", width=1.8)
+    # CORRECT Bottom-to-Top Transformer order: Attention FIRST (bottom y=1858) -> FFN SECOND (top y=1776)!
+    svg.box(1646, 1776, 476, 52, "Feed-Forward (Dense SwiGLU 或 稀疏 MoE)", sublabel="1 次前向同时更新全部 γ 个槽位表示 → 输出 h_{1..γ} [γ, d]", fill=C_GREEN, stroke=C_GREEN_DARK, size=12.2, sub_size=9.8)
+    svg.box(1646, 1858, 476, 56, "Context + Bidirectional Block Attention", sublabel="历史 Context KV 全可见 + 块内 γ×γ 全双向交互 (先执行)", fill=C_ORANGE, stroke=C_ORANGE_DARK, size=12.2, sub_size=9.8)
+    svg.arrow([(1646, 1830), (1646, 1804)], color_key="blk", width=1.8)
 
-    svg.rect(1928, 1744, 286, 134, fill=C_RED_LIGHT, stroke=C_RED_DARK, stroke_width=1.5, rx=8)
+    svg.rect(1928, 1744, 286, 146, fill=C_RED_LIGHT, stroke=C_RED_DARK, stroke_width=1.5, rx=8)
     svg.text(2071, 1766, "Draft Context KV Cache", size=11.4, weight="700", fill=C_RED_DARK)
-    svg.kv_slots(2071, 1802, bar_w=11, bar_h=24, left_n=4, right_n=2, dots_w=22)
-    svg.text(2071, 1848, "每层注入融合目标隐藏态\nSWA / Full 混合上下文", size=10.2, weight="600", fill=C_INK)
-    svg.arrow([(1926, 1776), (1886, 1776)], color_key="red", width=2.0)
+    svg.kv_slots(2071, 1804, bar_w=11, bar_h=24, left_n=4, right_n=2, dots_w=22)
+    svg.text(2071, 1856, "每层注入融合目标隐藏态\n直接送入下方 Block Attention", size=10.0, weight="600", fill=C_INK)
+    # Connect Draft Context KV directly into the BOTTOM Attention box (y=1858)!
+    svg.arrow([(1926, 1858), (1886, 1858)], color_key="red", width=2.0)
 
     # Anchor Packing Box (Key DSpark optimization!)
     svg.arrow([(cx, 1954), (cx, 1910)], color_key="blk", width=2.0)
@@ -936,13 +941,14 @@ def draw_center_spine(svg: SVGBuilder) -> None:
     # Stage 0: Target Context Extraction & Anchor Token (y=2070..2472)
     # =========================================================================
     svg.rect(1306, 2070, 988, 402, fill=C_BLUE_LIGHT, stroke=C_BLUE_DARK, stroke_width=2.0, rx=12)
-    svg.text(1326, 2094, "STAGE 0 · 目标大模型锚点与多层隐藏态特征供给 (Prefill / 上轮 Verify)", size=14.2, weight="700", fill=C_BLUE_DARK, anchor="start")
+    # Centered heading between x=1560 (anchor arrow) and x=2268 (KV arrow) — zero arrow crossing!
+    svg.text(1920, 2094, "STAGE 0 · 目标锚点与多层隐藏特征供给 (Prefill / 上轮 Verify)", size=13.8, weight="700", fill=C_BLUE_DARK, anchor="middle")
 
     svg.box(1560, 2170, 420, 62, "Anchor Token x_0 (示例中的 D)", sublabel="上轮目标验证产生的最新确认词 → 直接占 Pos 0 预测 Pos 1", fill=C_BLUE_DARK, stroke="#1E3A8A", size=12.4, sub_size=9.8)
     svg.arrow([(1560, 2138), (1560, 2017)], color_key="blue", width=2.4)
 
     svg.trap(2040, 2170, 420, 320, 66, "Target Feature Mix → Context KV", sublabel="提取多层目标隐藏态混合投影 → 写入各草稿层 Context KV", fill=C_INDIGO_DARK, stroke="#312E81", size=12.2, sub_size=9.8)
-    svg.arrow([(2218, 2170), (2268, 2170), (2268, 1810), (2216, 1810)], color_key="red", width=2.2)
+    svg.arrow([(2218, 2170), (2268, 2170), (2268, 1816), (2216, 1816)], color_key="red", width=2.2)
     svg.badge(2268, 2048, "Context KV", fill=C_RED_DARK, w=86, h=22, size=9.8)
 
     svg.box(cx, 2296, 880, 64, "Frozen Target LLM (Dense / MoE / Hybrid Architecture)", sublabel="为草稿骨干提供深层语义上下文，且仅按硬件调度器批准的自适应长度做验证", fill=C_BLUE, stroke=C_BLUE_DARK, size=12.8, sub_size=10.2)
@@ -1000,7 +1006,7 @@ def draw_right_column(svg: SVGBuilder) -> None:
 
     # Bottom: Concrete Confidence Survival Curve visual (y=658..966)
     svg.rect(2396, 658, 1128, 306, fill="#FFFFFF", stroke=C_PERI_DARK, stroke_width=1.5, rx=10)
-    svg.text(2416, 682, "B. 不同领域任务的累计前缀生存曲线 A_k = ∏ ĉ_j 对比 (为何固定块长必然浪费算力)", size=13.2, weight="700", fill=C_PERI_DARK, anchor="start")
+    svg.text(2416, 682, "B. 不同领域任务的累计前缀生存曲线 A_k = ∏ ĉ_j (示意曲线 · 说明为何固定块长浪费算力)", size=13.0, weight="700", fill=C_PERI_DARK, anchor="start")
 
     # Visual bar comparison for Code (high survival) vs Open Chat (fast decay)
     pos_x = [2518, 2652, 2786, 2920, 3054, 3188, 3322, 3456]
@@ -1079,9 +1085,9 @@ def draw_right_column(svg: SVGBuilder) -> None:
     svg.text(2416, 1398, "B. 离线硬件画像 + 在线自适应调度闭环", size=13.4, weight="700", fill=C_TEAL_DARK, anchor="start")
 
     sched_boxes = [
-        (2574, "1. 离线引擎耗时画像", "实测目标引擎在不同总 token\n行数 M 下的前向延迟曲线:\nT_verify(M) (含 Tile 阶跃)\n与草稿固定开销 T_draft", C_SKY_LIGHT, C_SKY_DARK),
-        (2960, "2. 在线收益-代价评估", "给定当前 Batch 负载 B_req 与\n各请求校准生存率 A_{r,k}:\n逐请求计算边际收益\nΔE[τ] / ΔT_verify(M_total)", C_VIOLET_LIGHT, C_VIOLET_DARK),
-        (3346, "3. 输出最优验证长度 m_r*", "仅保留净收益 > 0 的高置信前缀\n• 生产系统 (DeepSeek-V4) 实测:\n  匹配吞吐下用户生成速度\n  相对 MTP-1 提速 60%–85%!", C_EMERALD_LIGHT, "#065F46"),
+        (2574, "1. 离线引擎耗时画像", "实测目标引擎在不同总验证\n行数 M_total 下的步耗时:\nT_verify(M_total) (含 Tile 阶跃)\n与草稿开销 T_draft", C_SKY_LIGHT, C_SKY_DARK),
+        (2960, "2. 跨请求排序 + 因果早停", "跨全部请求按 A_{r,k} 降序接纳:\n在总行数 M_total 评估批吞吐率 R\n遇首次 R 不增立即停止接纳!\n(禁止前瞻后续词，防选择偏差)", C_VIOLET_LIGHT, C_VIOLET_DARK),
+        (3346, "3. 输出各请求 m_r* (无损)", "仅保留正净收益的高置信前缀\n• 生产系统 (DeepSeek-V4 Flash):\n  匹配聚合吞吐下，单用户生成\n  速度较 MTP-1 提速 60%–85%!", C_EMERALD_LIGHT, "#065F46"),
     ]
     for i, (cx_s, ttl, body, bg, fg) in enumerate(sched_boxes):
         svg.rect(cx_s - 160, 1430, 320, 206, fill=bg, stroke=fg, stroke_width=1.5, rx=10)
@@ -1109,10 +1115,10 @@ def draw_right_column(svg: SVGBuilder) -> None:
     # Comparison Table (y=1818..2152)
     t_hdrs = ["对比维度", "EAGLE-3 (串行特征自回归)", "DFlash2 (全并行块+词格)", "DSpark (半自回归+调度)"]
     t_rows = [
-        ("草稿延迟 T_draft", "∝ K (串行 K 次 1L+LM头)", "≈ O(1) (1次块+1次选择器)", "T_par(1次) + 极轻 T_seq"),
+        ("草稿骨干前向", "∝ K (串行 K 次 1L+LM头)", "1-Pass 骨干 (+ 1次选择器)", "1-Pass 重骨干 + 极轻串行头"),
         ("块内条件依赖", "天然自回归 (a_{s−1} ⊕ e)", "并行双线性 ⟨A⊙H(h), B⟩", "串行 Markov W₁W₂ / RNN"),
-        ("草稿词格与建树", "Beam 动态树 + d2t 词表", "现成 16×16 词格 → 宽树", "按父代公式(1) → 条件树"),
-        ("高并发批处理", "需手动缩树宽与深度 K", "宽树高 Batch 易退化", "原生置信调度器自动裁剪"),
+        ("草稿词格与建树", "Beam 动态树 + d2t 词表", "现成词格 (B−1位) → 宽树", "按父代公式(1) → 条件树"),
+        ("高并发批处理", "需手动缩树宽与深度 K", "宽树高 Batch 易退化", "原生因果置信调度器裁剪"),
         ("最优部署甜点", "通用模型 / 高单步接受率", "单请求低延迟 / 宽树极限", "高并发生产服务 / 长块"),
     ]
     tx0 = 2396
@@ -1155,10 +1161,10 @@ def draw_right_column(svg: SVGBuilder) -> None:
         "   γ 个槽位直接产出 γ 个草稿预测，省去冗余输入位置。",
     ]
     right_notes = [
-        "4. 校准置信度 + 硬件感知调度 (§3.2):",
-        "   TV 距离监督 + 后校准 ĉ_k，高并发下动态剪除必拒尾词。",
-        "5. 条件词格建树释放单请求潜力 (SpecPilot):",
-        "   绝不能忽略 ⟨W₁[parent], W₂[y]⟩ 建树，条件宽树提速 2.38×!",
+        "4. 校准置信度 + 因果批调度 (Alg. 1):",
+        "   TV 监督 + 后校准 ĉ_k，总行数画像 + 首次不增即停防偏差。",
+        "5. 条件词格建树 + 系统叠加 (SpecPilot):",
+        "   条件建树防 τ 腰斩；叠加 W12/TLV 整套系统较 Stock 提速 2.38×。",
         "6. 面向真实生产高并发的核心哲学:",
         "   好草稿不仅要“猜得长”，更要在不同负载下“验得准、不浪费”。",
     ]
@@ -1187,6 +1193,22 @@ def build_svg() -> str:
     return svg.render()
 
 
+def find_chrome() -> str:
+    env_bin = os.environ.get("CHROME_BIN")
+    if env_bin and Path(env_bin).exists():
+        return env_bin
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    mac_bundle = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    if Path(mac_bundle).exists():
+        return mac_bundle
+    raise FileNotFoundError(
+        "Google Chrome / Chromium not found. Install Chrome or set CHROME_BIN=/path/to/chrome."
+    )
+
+
 def render_outputs(out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     svg_path = out_dir / "dspark_inference_architecture.svg"
@@ -1194,30 +1216,40 @@ def render_outputs(out_dir: Path) -> None:
     jpg_path = out_dir / "dspark_inference_architecture.jpg"
 
     svg_content = build_svg()
-    svg_path.write_text(svg_content, encoding="utf-8")
+    chrome = find_chrome()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_svg = Path(tmpdir) / svg_path.name
+        tmp_png = Path(tmpdir) / png_path.name
+        tmp_jpg = Path(tmpdir) / jpg_path.name
+        tmp_svg.write_text(svg_content, encoding="utf-8")
+
+        cmd = [
+            chrome,
+            "--headless=new",
+            "--disable-gpu",
+            "--hide-scrollbars",
+            "--force-device-scale-factor=2",
+            f"--window-size={W},{H}",
+            f"--screenshot={tmp_png}",
+            f"file://{tmp_svg.resolve()}",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0 or not tmp_png.exists() or tmp_png.stat().st_size == 0:
+            raise RuntimeError(f"Chrome screenshot failed:\n{res.stderr}")
+
+        from PIL import Image
+
+        Image.MAX_IMAGE_PIXELS = None
+        im = Image.open(tmp_png).convert("RGB")
+        im.save(tmp_jpg, "JPEG", quality=95, subsampling=0)
+
+        shutil.move(str(tmp_svg), str(svg_path))
+        shutil.move(str(tmp_png), str(png_path))
+        shutil.move(str(tmp_jpg), str(jpg_path))
+
     print(f"Wrote SVG: {svg_path} ({svg_path.stat().st_size:,} bytes)")
-
-    chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-    cmd = [
-        chrome,
-        "--headless=new",
-        "--disable-gpu",
-        "--hide-scrollbars",
-        "--force-device-scale-factor=2",
-        f"--window-size={W},{H}",
-        f"--screenshot={png_path}",
-        f"file://{svg_path.resolve()}",
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0 or not png_path.exists():
-        raise RuntimeError(f"Chrome screenshot failed:\n{res.stderr}")
     print(f"Wrote PNG: {png_path} ({png_path.stat().st_size:,} bytes)")
-
-    from PIL import Image
-
-    Image.MAX_IMAGE_PIXELS = None
-    im = Image.open(png_path).convert("RGB")
-    im.save(jpg_path, "JPEG", quality=95, subsampling=0)
     print(f"Wrote JPG: {jpg_path} ({jpg_path.stat().st_size:,} bytes, {im.size[0]}x{im.size[1]})")
 
 
