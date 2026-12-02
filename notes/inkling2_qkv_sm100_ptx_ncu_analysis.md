@@ -2,9 +2,9 @@
 
 ## Question
 
-1. At the PTX, SASS, and Nsight Compute (NCU) level across **both Blackwell datacenter architectures** — **B200 (SM100, 148 SMs)** and **B300 (SM103, 148 SMs)** — why does our split-free segment-aligned Triton kernel pair (`_qkv_tma_w_kernel` for `1 <= M <= 32` and `_qkv_tma_kernel` for `33 <= M <= 128`) outperform **3× `linear()`** (`3× FlashInfer CuTe-DSL` at `M <= 32`, `3× cuBLAS` at `M = 64, 128`) across all 8 Inkling-2 TP shapes?
-2. Why can we not unify into a single kernel by shrinking the mid-M 4-TMA warp-specialized kernel (`_qkv_tma_kernel`) down to `BM = 16/32` for `M <= 32`?
-3. Why does vLLM's existing SM12x/SM90 `qkv_bmm` kernel (`ll_gemm_sm120.py`) regress against 3× `linear()` on SM100/SM103 and trail `_qkv_tma_w_kernel` by **1.32×–1.80×** in NCU?
+1. At the PTX, SASS, and Nsight Compute (NCU) level across **both Blackwell datacenter architectures** — **B200 (SM100, 148 SMs)** and **B300 (SM103, 148 SMs)** — why does our split-free segment-aligned Triton kernel pair (`_separate_qkv_low_m_kernel` for `1 <= M <= 32` and `_separate_qkv_tcgen05_kernel` for `33 <= M <= 128`) outperform **3× `linear()`** (`3× FlashInfer CuTe-DSL` at `M <= 32`, `3× cuBLAS` at `M = 64, 128`) across all 8 Inkling-2 TP shapes?
+2. Why can we not unify into a single kernel by shrinking the mid-M 4-TMA warp-specialized kernel (`_separate_qkv_tcgen05_kernel`) down to `BM = 16/32` for `M <= 32`?
+3. Why does vLLM's existing SM12x/SM90 `qkv_bmm` kernel (`ll_gemm_sm120.py`) regress against 3× `linear()` on SM100/SM103 and trail `_separate_qkv_low_m_kernel` by **1.32×–1.80×** in NCU?
 4. Do the SM-wave tile heuristics (`BN`, `BK`, `num_stages`, `num_warps`) generalize cleanly from B300 (SM103) to B200 (SM100) without SKU-specific overfitting?
 
 ## Environments
@@ -115,10 +115,10 @@ Values show **SM103 (`Triton 3.8.0`)** with **SM100 (`Triton 3.7.0`)** in parent
 
 **Key PTX / SASS findings** (verified directly in [`profile/sass/inkling2_qkv_sm100/`](../profile/sass/inkling2_qkv_sm100/)):
 
-1. **Blackwell `tcgen05` (`UTCHMMA`) requires `BM >= 64` on both SM100 and SM103 — proving why shrinking `_qkv_tma_kernel` to `BM = 16/32` fails**:
+1. **Blackwell `tcgen05` (`UTCHMMA`) requires `BM >= 64` on both SM100 and SM103 — proving why shrinking `_separate_qkv_tcgen05_kernel` to `BM = 16/32` fails**:
    - At `BM = 64/128`, Triton emits **48× `tcgen05.mma.cta_group::1` → `UTCHMMA gdesc[...], tmem[...]`** ([`sm103_ours_small_tp1_m64_cuobjdump.sass`](../profile/sass/inkling2_qkv_sm100/sm103_ours_small_tp1_m64_cuobjdump.sass) `0x3a60–0x3b40`) and **zero `HMMA`**.
-   - When `_qkv_tma_kernel` is shrunk to `BM = 16` or `32` (`tma4_abl`), `UTCHMMA` drops to **0** and Triton silently falls back to warp-level **`HMMA.16816.F32.BF16`** ([`sm103_tma4_abl_mini_tp1_m1_cuobjdump.sass`](../profile/sass/inkling2_qkv_sm100/sm103_tma4_abl_mini_tp1_m1_cuobjdump.sass) `0x0f60`), **while still paying the entire warp-specialized producer/consumer scaffold**: `255` registers (`USETMAXREG.TRY_ALLOC.CTAPOOL` `0x0090`, 12–20×), **88–144 `mbarrier`** ops (vs 11–14 in `_qkv_tma_w_kernel`), and **137–203 `BAR/SYNC`** (vs 22–29).
-2. **`_qkv_tma_w_kernel` pairs hardware 2D TMA weight loads (`UTMALDG.2D`) with lean warp-level `HMMA` and zero spills (`LOC = 0`)**:
+   - When `_separate_qkv_tcgen05_kernel` is shrunk to `BM = 16` or `32` (`tma4_abl`), `UTCHMMA` drops to **0** and Triton silently falls back to warp-level **`HMMA.16816.F32.BF16`** ([`sm103_tma4_abl_mini_tp1_m1_cuobjdump.sass`](../profile/sass/inkling2_qkv_sm100/sm103_tma4_abl_mini_tp1_m1_cuobjdump.sass) `0x0f60`), **while still paying the entire warp-specialized producer/consumer scaffold**: `255` registers (`USETMAXREG.TRY_ALLOC.CTAPOOL` `0x0090`, 12–20×), **88–144 `mbarrier`** ops (vs 11–14 in `_separate_qkv_low_m_kernel`), and **137–203 `BAR/SYNC`** (vs 22–29).
+2. **`_separate_qkv_low_m_kernel` pairs hardware 2D TMA weight loads (`UTMALDG.2D`) with lean warp-level `HMMA` and zero spills (`LOC = 0`)**:
    - In [`sm103_ours_mini_tp1_m1_cuobjdump.sass`](../profile/sass/inkling2_qkv_sm100/sm103_ours_mini_tp1_m1_cuobjdump.sass), weights load via 4× `UTMALDG.2D` (`0x0980`, `0x0a80`, `0x0b50`, `0x14b0`), tiny activations load via `LDGSTS.E.BYPASS.128` (`0x09c0+`), PDL lowers to `ACQBULK` (`0x0030`) and `PREEXIT` (`0x1e40`), and multi-wave `small_tp1_m1` uses only **`REG = 62`** (2 concurrent CTAs/SM).
 3. **`qkv_bmm` emits zero TMA (`UTMALDG = 0`) and unconditionally double-executes `tl.dot`**:
    - In [`sm103_qkv_bmm_mini_tp1_m1_cuobjdump.sass`](../profile/sass/inkling2_qkv_sm100/sm103_qkv_bmm_mini_tp1_m1_cuobjdump.sass) (`0x04f0–0x09d0`), every CTA loads weights and *both* `x_lo` and `x_hi` via 32× `LDGSTS.E.BYPASS.128` and runs two `tl.dot` chains per K-step even for interior tiles that never cross a segment boundary.
@@ -159,7 +159,7 @@ Values show **SM103 (`Triton 3.8.0`)** with **SM100 (`Triton 3.7.0`)** in parent
 | `small_tp1_m64` | **Ours** | `(119,1,1)` | 1,152 / 1,271 | 210.6 | **4,894 / 3,932** | **41.7 / 65.3** | 9.83 / 4.42 | 1.25 / 1.10 | 39.92 / 22.36 |
 
 Every bottleneck shift reproduces identically on both SM100 and SM103:
-- **`tma4_abl` vs Ours (`_qkv_tma_w_kernel`)**: `barrier` stall CPI explodes **15×–43×** (`0.14 -> 6.02` on B200, `0.15 -> 5.43` on B300; `0.08 -> 5.36` on B200 `m32`), `long_sb` jumps **1.7×–4.7×**, and TMA read traffic rises **+25% to +50%** (`39.8 -> 49.8 / 59.7 MB`, `139.8 -> 174.7 MB`) because all 4 TMA descriptors pull full `BM`-row activation tiles for `HMMA` consumers that cannot use `tcgen05`.
+- **`tma4_abl` vs Ours (`_separate_qkv_low_m_kernel`)**: `barrier` stall CPI explodes **15×–43×** (`0.14 -> 6.02` on B200, `0.15 -> 5.43` on B300; `0.08 -> 5.36` on B200 `m32`), `long_sb` jumps **1.7×–4.7×**, and TMA read traffic rises **+25% to +50%** (`39.8 -> 49.8 / 59.7 MB`, `139.8 -> 174.7 MB`) because all 4 TMA descriptors pull full `BM`-row activation tiles for `HMMA` consumers that cannot use `tcgen05`.
 - **`qkv_bmm` vs Ours**: `qkv_bmm` executes **1.77×–2.57× more dynamic warp instructions** with **zero TMA (`0.0 MB`)**, spiking `short_sb` stalls **3.8×–5.3×** (`4.65–9.40` vs `1.21–2.17`).
 - **`3x cuBLAS` vs Ours (`M = 64, 128`)**: cuBLAS underfills 148 SMs on narrow `K`/`V` (`N = 1024`) at `379–663 GB/s` (`mini_tp1`) or splits K and adds two `splitKreduce` launches (`small_tp1`), whereas our single 119–135 CTA `UTCHMMA` launch reaches `3,053–4,894 GB/s` (B200) / `2,259–3,932 GB/s` (B300 base clock).
 
@@ -214,7 +214,7 @@ Testing every tile/schedule threshold directly on B200 (SM100, Cold-HBM ring ≥
 ## Interpretation
 
 1. **Why fusion wins identically on both B200 (SM100) and B300 (SM103)**: Inkling-2's `K` and `V` projections (`N = 1024` at TP1 down to `N = 128` at TP8) cannot saturate 148 SMs alone. Running them separately forces severely underfilled launches (`88–689 GB/s` in CuTe-DSL / `379–663 GB/s` in cuBLAS) or cuBLAS split-K with a `5.3–8.4 µs` `splitKreduce` tax. Packing Q+K+V into one segment-aligned ~1-wave launch (`119–136 CTAs`) eliminates 56 launches/step and reaches `4.3–5.8 TB/s` on both GPUs.
-2. **Why the `M = 32` two-kernel split is hardware-mandated across all SM100-family Blackwell GPUs**: `tcgen05` `UTCHMMA` requires `BM >= 64` on both SM100 and SM103. Shrinking `_qkv_tma_kernel` to `BM = 16/32` drops `UTCHMMA` to 0 (`HMMA` fallback) while keeping 255-register `USETMAXREG` pools, 88–144 `mbarrier` ops, and 15×–43× higher barrier stall CPI.
+2. **Why the `M = 32` two-kernel split is hardware-mandated across all SM100-family Blackwell GPUs**: `tcgen05` `UTCHMMA` requires `BM >= 64` on both SM100 and SM103. Shrinking `_separate_qkv_tcgen05_kernel` to `BM = 16/32` drops `UTCHMMA` to 0 (`HMMA` fallback) while keeping 255-register `USETMAXREG` pools, 88–144 `mbarrier` ops, and 15×–43× higher barrier stall CPI.
 3. **Why the tile heuristic generalizes without B300 overfitting**: all 6 tile thresholds scale from runtime SM count (`num_compute_units()`) and wave quantization (`n_tiles_64` vs `num_sms`), and B200 and B300 share identical 148-SM / 126 MB L2 / 232 KB SMEM / `tcgen05` geometry — confirmed by 6/6 strict optimality on B200 and identical absolute latencies within 1–3%.
 4. **Why `qkv_bmm` cannot be reused on SM100 or SM103**: lacking TMA (`0.0 MB`) and unconditionally running double `tl.dot` on every CTA doubles dynamic warp instructions and spikes `short_sb` stalls 4×–5×, trailing `qkv_linear` by 32–59% on Mini/Small TP1 across both GPUs.
 
@@ -222,6 +222,7 @@ Testing every tile/schedule threshold directly on B200 (SM100, Cold-HBM ring ≥
 
 - Modal's B200 container does not allow NCU clock locking (`--clock-control base`), so SM100 NCU counters were collected with `--clock-control none` (~1.82 GHz SM vs B300's locked ~1.0 GHz base clock). Cross-GPU absolute latency comparisons should use the boost-clock Cold-HBM CUDA Graph table (Section 3).
 - Full-model `vllm bench forward`, `vllm bench serve`, and GSM8K accuracy runs were executed on B300 (SM103); B200 (SM100) covered 25/25 unit + CUDA Graph accuracy checks, all 88 Cold-HBM kernel cells, 6 tile-sensitivity checks, 4-TMA/Eager ablations, and full 39-launch NCU/PTX/SASS dumps.
+- The checked-in `.ptx`, `.sass`, and NCU `.csv` dumps retain the pre-rename symbol names (`_qkv_tma_w_kernel` and `_qkv_tma_kernel`), which are identical in compiled PTX/SASS instructions to `_separate_qkv_low_m_kernel` and `_separate_qkv_tcgen05_kernel`.
 
 ## Next question
 

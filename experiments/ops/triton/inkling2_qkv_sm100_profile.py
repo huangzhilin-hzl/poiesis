@@ -10,12 +10,12 @@ Compares four paths on Blackwell datacenter GPUs (SM100/SM103, e.g. 148-SM B300)
   2. `qkv_bmm`: vLLM's existing SM12x/SM90 Triton fused QKV kernel (`M <= 16`,
      `BN=32, BK=128`, non-TMA `tl.load`, double-`tl.dot` boundary handling).
   3. `tma4_lowm`: ablation shrinking the mid-M 4-TMA warp-specialized kernel
-     (`_qkv_tma_kernel`) down to `BM=16/32` for `M <= 32`.
+     (`_separate_qkv_tcgen05_kernel`) down to `BM=16/32` for `M <= 32`.
   4. Ours (`qkv_linear`, `vllm/models/inkling2/nvidia/ops/qkv_sm100.py`):
      split-free segment-aligned 2D SM-wave Triton kernel pair:
-     - `1 <= M <= 32`: `_qkv_tma_w_kernel` (TMA weights + `tl.load` activations,
+     - `1 <= M <= 32`: `_separate_qkv_low_m_kernel` (TMA weights + `tl.load` activations,
        `BN` wave-scaled `64 -> 32 -> 16`, `BK = 128` multi-wave / `256` narrow)
-     - `33 <= M <= 128`: `_qkv_tma_kernel` (4 TMA descriptors, `warp_specialize=True`,
+     - `33 <= M <= 128`: `_separate_qkv_tcgen05_kernel` (4 TMA descriptors, `warp_specialize=True`,
        Blackwell `tcgen05` `UTCHMMA`, `BN = 64` or `128`)
 
 Subcommands (`--mode`):
@@ -170,7 +170,7 @@ def plan_qkv_linear(
 def plan_tma4_ablation(
     m: int, k: int, k_start: int, v_start: int, n: int, num_sms: int
 ) -> dict:
-    """Ablation: force `_qkv_tma_kernel` (4-TMA warp_specialize) down to BM=16/32."""
+    """Ablation: force `_separate_qkv_tcgen05_kernel` (4-TMA warp_specialize) down to BM=16/32."""
     n_tiles_64 = sum(_segment_tiles(k_start, v_start, n, 64))
     bm = 16 if m <= 16 else 32
     bn = 64
@@ -602,7 +602,7 @@ def _build_gpu_module():
 
     # Exact kernels from vllm/models/inkling2/nvidia/ops/qkv_sm100.py (PR #3, 2ee9567e18)
     @triton.jit(do_not_specialize=["M", "N", "S1", "S2", "TILES_Q", "TILES_K"])
-    def _qkv_tma_w_kernel(
+    def _separate_qkv_low_m_kernel(
         XQ,
         XK,
         XV,
@@ -671,7 +671,7 @@ def _build_gpu_module():
         tl.extra.cuda.gdc_launch_dependents()
 
     @triton.jit(do_not_specialize=["M", "N", "S1", "S2", "TILES_Q", "TILES_K"])
-    def _qkv_tma_kernel(
+    def _separate_qkv_tcgen05_kernel(
         XQDesc,
         XKDesc,
         XVDesc,
@@ -818,7 +818,7 @@ def _build_gpu_module():
         if out is None:
             out = torch.empty((m, n), dtype=xq.dtype, device=xq.device)
         if plan["kernel"] == "tma_w":
-            compiled = _qkv_tma_w_kernel[plan["grid"]](
+            compiled = _separate_qkv_low_m_kernel[plan["grid"]](
                 xq,
                 xk,
                 xv,
@@ -842,7 +842,7 @@ def _build_gpu_module():
                 launch_pdl=True,
             )
             return out, compiled
-        compiled = _qkv_tma_kernel[plan["grid"]](
+        compiled = _separate_qkv_tcgen05_kernel[plan["grid"]](
             TensorDescriptor.from_tensor(xq, [plan["bm"], plan["bk"]]),
             TensorDescriptor.from_tensor(xk, [plan["bm"], plan["bk"]]),
             TensorDescriptor.from_tensor(xv, [plan["bm"], plan["bk"]]),
@@ -914,8 +914,8 @@ def _build_gpu_module():
         "launch_plan": launch_plan,
         "launch_qkv_bmm": launch_qkv_bmm,
         "fp64_ref": fp64_ref,
-        "_qkv_tma_w_kernel": _qkv_tma_w_kernel,
-        "_qkv_tma_kernel": _qkv_tma_kernel,
+        "_separate_qkv_low_m_kernel": _separate_qkv_low_m_kernel,
+        "_separate_qkv_tcgen05_kernel": _separate_qkv_tcgen05_kernel,
     }
 
 
@@ -1204,7 +1204,7 @@ def _mode_bench_ablation() -> None:
     torch = gpu["torch"]
     num_sms = torch.cuda.get_device_properties(0).multi_processor_count
 
-    print("=== 1. 4-TMA Low-M Ablation (BM=16/32/64 vs _qkv_tma_w_kernel, Cold-HBM) ===")
+    print("=== 1. 4-TMA Low-M Ablation (BM=16/32/64 vs _separate_qkv_low_m_kernel, Cold-HBM) ===")
     for name, k, q_side, kv_size in (("Mini-TP1", 2304, 6552, 1024), ("Small-TP1", 4608, 13104, 1024)):
         n = _pad8(q_side + 2 * kv_size)
         k_end = q_side + kv_size
