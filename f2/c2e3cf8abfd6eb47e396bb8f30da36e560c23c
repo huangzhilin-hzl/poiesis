@@ -1,0 +1,29 @@
+experiments/ops/triton/nvls_symm_mem_allgather_profile.py
+  s_df4ac76d079788::t_9212ee5e97c3b2 1-61,63-530,533-769,773-799,803-919
+  s_df4ac76d079788::t_889d60766606f4 62,531-532,770-772
+  s_df4ac76d079788::t_642abf2c84f68b 800-802
+profile/ncu/run_nvls_symm_mem_allgather_ncu.sh
+  s_df4ac76d079788::t_eac866bd286e62 1-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "f2c2e3cf8abfd6eb47e396bb8f30da36e560c23c",
+  "prompts": {},
+  "sessions": {
+    "s_df4ac76d079788": {
+      "agent_id": {
+        "tool": "antigravity",
+        "id": "cb2be85b-4fe1-4f21-8a86-3d8925edaf66",
+        "model": "gemini-4-neon-xhigh"
+      },
+      "human_author": "墨楼 <huangzhilin.hzl@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_642abf2c84f68b": 9,
+    "t_889d60766606f4": 9,
+    "t_9212ee5e97c3b2": 9,
+    "t_eac866bd286e62": 9
+  }
+}
